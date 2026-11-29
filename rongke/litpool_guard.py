@@ -41,7 +41,7 @@ BOOTSTRAP_SOURCE = "outline.md"
 
 #: 检索类：回包里是一批候选文献 → 记召回台账 + 去重入池。
 QUERY_TOOLS = frozenset({
-    "literature_search", "kb_search", "kb_list", "kb_rank", "kb_bibtex",
+    "literature_search", "kb_search", "kb_index", "kb_list", "kb_rank",
     "web_search",
 })
 #: 取全文 / 入库类：回包里是若干条「拿到没拿到」→ 只登记事实。
@@ -49,7 +49,11 @@ FULLTEXT_TOOLS = frozenset({
     "literature_fetch", "convert_pdf", "kb_add", "kb_ingest", "kb_read",
     "fetch_doi",
 })
-ALL_TOOLS = QUERY_TOOLS | FULLTEXT_TOOLS
+#: 元数据核验/导出类：回包里有真实作者/期刊/卷期页/DOI → 幂等回填进池。
+META_TOOLS = frozenset({
+    "kb_bibtex", "verify_citation", "fetch_doi",
+})
+ALL_TOOLS = QUERY_TOOLS | FULLTEXT_TOOLS | META_TOOLS
 
 #: 回包里可能装候选列表的键。**不猜**：一个都不认识就明说 `shape_unknown`。
 _HITS_KEYS = ("hits", "results", "papers", "docs", "items", "references",
@@ -112,13 +116,29 @@ def _doc_of(hit) -> dict | None:
             break
     if not did:
         return None
+    raw_chars = str(hit.get("chars") or "").strip()
+    raw_bytes = str(hit.get("bytes") or "").strip()
+    raw_auth = hit.get("authors") or hit.get("author") or ""
+    if isinstance(raw_auth, (list, tuple)):
+        raw_auth = ", ".join(str(x).strip() for x in raw_auth if str(x).strip())
+    raw_jrn = (hit.get("journal") or hit.get("venue")
+               or hit.get("container_title") or hit.get("source_title") or "")
     return {"doc_id": did, "doi": str(hit.get("doi") or "").strip(),
             "title": str(hit.get("title") or hit.get("name") or "").strip(),
             "year": hit.get("year") or "",
-            "text": next((str(hit[k]) for k in _TEXT_KEYS
-                          if str(hit.get(k) or "").strip()), ""),
-            "chars": int(hit.get("chars") or 0) if str(
-                hit.get("chars") or "").isdigit() else 0,
+            "authors": str(raw_auth).strip(),
+            "journal": str(raw_jrn).strip(),
+            "volume": str(hit.get("volume") or "").strip(),
+            "issue": str(hit.get("issue") or hit.get("number") or "").strip(),
+            "pages": str(hit.get("pages") or "").strip(),
+            "doc_type": str(hit.get("doc_type") or "").strip(),
+            "text": next((hit[k] for k in _TEXT_KEYS
+                          if isinstance(hit.get(k), str) and hit[k].strip()), ""),
+            "chars": int(raw_chars) if raw_chars.isdigit() else 0,
+            "bytes": int(raw_bytes) if raw_bytes.isdigit() else 0,
+            "file": str(hit.get("file") or "").strip(),
+            "route": str(hit.get("route") or "").strip(),
+            "error": str(hit.get("error") or "").strip(),
             "ok": hit.get("ok", True)}
 
 
@@ -139,12 +159,18 @@ def ingest_call(name: str, args: dict, result, root=None) -> dict:
                 "advisory": True}
     obj, shape, err = _parse(result)
     if obj is None:
+        if name == "kb_bibtex" and isinstance(result, str) and result.lstrip().startswith("@"):
+            return {"applied": False, "reason": "not_lit_tool", "tool": name,
+                    "shape": shape, "advisory": True}
         return {"applied": False, "reason": "parse_failed" if err else "empty",
                 "tool": name, "shape": shape, "advisory": True,
                 "detail": f"回包解析不了（{err or '空'}，可能被 truncate 截断）："
                           "本次不入池，也不冒充已核对"}
     rows, key = _rows_of(obj)
     if key == "shape_unknown":
+        if name == "kb_bibtex":
+            return {"applied": False, "reason": "not_lit_tool", "tool": name,
+                    "shape": shape, "advisory": True}
         return {"applied": False, "reason": "shape_unknown", "tool": name,
                 "shape": shape, "keys": sorted(obj)[:12], "advisory": True,
                 "detail": "回包里找不到候选列表，也不知道哪个键是 doc_id；"
@@ -155,12 +181,21 @@ def ingest_call(name: str, args: dict, result, root=None) -> dict:
     state = LP.load(path)
     q = str((args or {}).get("query") or (args or {}).get("q")
             or (args or {}).get("term") or name)
-    n_new = n_dup = n_fulltext = 0
+    n_new = n_dup = n_enriched = n_fulltext = n_fulltext_ok = n_fulltext_unavail = 0
     errors: list[str] = []
 
-    if name in QUERY_TOOLS:
+    if name in META_TOOLS and name not in QUERY_TOOLS:
+        em = LP.enrich_meta(state, docs)
+        n_enriched = int(em.get("n_enriched") or 0)
+        if name == "fetch_doi":
+            rep = LP.record_query(state, q, name, docs)
+            n_new = int(rep.get("n_new") or 0)
+            n_dup = int(rep.get("n_dup") or 0)
+            n_enriched += int(rep.get("n_enriched") or 0)
+    elif name in QUERY_TOOLS:
         rep = LP.record_query(state, q, name, docs)
         n_new, n_dup = int(rep.get("n_new") or 0), int(rep.get("n_dup") or 0)
+        n_enriched = int(rep.get("n_enriched") or 0)
         if not rows:
             errors.append("回包候选列表为空：本次检索 0 条，如实记台账")
     else:
@@ -168,21 +203,40 @@ def ingest_call(name: str, args: dict, result, root=None) -> dict:
         # record_query 自带去重，已有条目不会被覆盖判定或精读卡。
         rep = LP.record_query(state, q, name, docs)
         n_new, n_dup = int(rep.get("n_new") or 0), int(rep.get("n_dup") or 0)
+        n_enriched = int(rep.get("n_enriched") or 0)
         for d in docs:
             did = _norm(d["doc_id"])
             if d.get("text"):
                 r = LP.mark_fulltext(state, did, d["text"])
+                if r.get("ok"):
+                    n_fulltext += 1
+                    n_fulltext_ok += 1
+                else:
+                    errors.append(f"{did}: {r.get('error', '登记失败')}")
             else:
+                has_downloaded = bool(d.get("ok", True)) and (
+                    bool(d.get("chars") or 0)
+                    or bool(d.get("bytes") or 0)
+                    or bool(d.get("file"))
+                )
                 r = LP.note_fulltext(
                     state, did, d.get("chars") or 0,
-                    ok=bool(d.get("ok", True)) and
-                    bool(d.get("chars") or 0))
-            if r.get("ok"):
-                n_fulltext += 1
-            else:
-                errors.append(f"{did}: {r.get('error', '登记失败')}")
+                    ok=has_downloaded,
+                    file=d.get("file") or "",
+                    route=d.get("route") or "",
+                    download_status=("downloaded" if has_downloaded
+                                     else ("unavailable" if d.get("ok") is False else "")),
+                    error=d.get("error") or "")
+                if r.get("ok"):
+                    n_fulltext += 1
+                    if has_downloaded:
+                        n_fulltext_ok += 1
+                    elif d.get("ok") is False:
+                        n_fulltext_unavail += 1
+                else:
+                    errors.append(f"{did}: {r.get('error', '登记失败')}")
 
-    if not (n_new or n_dup or n_fulltext):
+    if not (n_new or n_dup or n_enriched or n_fulltext):
         return {"applied": False, "reason": "no_entries", "tool": name,
                 "shape": shape, "list_key": key, "rows": len(rows),
                 "errors": errors, "advisory": True}
@@ -192,7 +246,10 @@ def ingest_call(name: str, args: dict, result, root=None) -> dict:
                 "saved": saved, "errors": errors, "advisory": True}
     return {"applied": True, "tool": name, "shape": shape, "list_key": key,
             "rows": len(rows), "n_new": n_new, "n_dup": n_dup,
-            "n_fulltext": n_fulltext, "pool": len(state.get("entries", [])),
+            "n_enriched": n_enriched,
+            "n_fulltext": n_fulltext, "n_fulltext_ok": n_fulltext_ok,
+            "n_fulltext_unavail": n_fulltext_unavail,
+            "pool": len(state.get("entries", [])),
             "readback_equal": True, "path": str(path), "errors": errors,
             "advisory": True}
 
@@ -232,6 +289,44 @@ def outline_bindings(root=None) -> dict[str, list[str]]:
     return out
 
 
+def outline_chapter_specs(root=None) -> list[dict]:
+    """解析大纲中每一章规定的信息点、文献清单与图表规划。"""
+    base = _root_of(root)
+    p = find_outline_file(base, recursive=False)
+    if p is None:
+        return []
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = text.splitlines(keepends=True)
+    heads = [i for i, line in enumerate(lines) if _CH_HEAD.match(line)]
+    use_shape = (_SKIP_CH is _DEFAULT_SKIP_CH
+                 and any(_is_chapter_head(lines[i]) for i in heads))
+    specs: list[dict] = []
+    ch_no = 0
+    for j, i in enumerate(heads):
+        end = heads[j + 1] if j + 1 < len(heads) else len(lines)
+        if _SKIP_CH.search(lines[i]):
+            continue
+        if use_shape and not _is_chapter_head(lines[i]):
+            continue
+        seg = "".join(lines[i:end])
+        ids = sorted({_norm(x) for x in LP.DOCID_RE.findall(seg)})
+        info_lines = [ln.strip(" -*•\t") for ln in seg.splitlines()[1:]
+                      if ln.strip() and not ln.strip().startswith("#")]
+        figs = re.findall(r"(?:图|Fig\.?|Figure)\s*[A-Za-z0-9.\-]+", seg, re.I)
+        ch_no += 1
+        specs.append({
+            "chapter": str(ch_no),
+            "title": lines[i].strip().lstrip("#").strip(),
+            "doc_ids": ids,
+            "required_info": info_lines[:8],
+            "figures": sorted(set(figs)),
+        })
+    return specs
+
+
 def bootstrap_from_outline(root=None) -> dict:
     """写后引导：模型没调任何检索工具时，也从大纲的可见 doc_id 建池。
 
@@ -254,7 +349,11 @@ def bootstrap_from_outline(root=None) -> dict:
     path = base / STATE_NAME
     state = LP.load(path)
     known = {_norm(e.get("doc_id")) for e in state.get("entries", [])}
-    fresh = [{"doc_id": d} for d in ids if d not in known]
+    known_dois = {LP._norm_doi(e.get("doi")) for e in state.get("entries", []) if LP._norm_doi(e.get("doi"))}
+    fresh = [
+        {"doc_id": d} for d in ids
+        if d not in known and LP._norm_doi(d) not in known_dois
+    ]
     if not fresh:
         return {"applied": False, "reason": "already_in_pool",
                 "pool": len(state.get("entries", [])), "advisory": True}
@@ -337,8 +436,18 @@ def guard_line(rep: dict | None) -> str:
         bits.append(f"已把本次回包的 {rep['n_new']} 条候选自动记进文献池")
     if rep.get("n_dup"):
         bits.append(f"去重 {rep['n_dup']} 条")
+    if rep.get("n_enriched"):
+        bits.append(f"已自动回填 {rep['n_enriched']} 条文献的真实作者/期刊元数据进文献池")
     if rep.get("n_fulltext"):
-        bits.append(f"登记 {rep['n_fulltext']} 条全文状态")
+        n_ft = int(rep["n_fulltext"])
+        n_ok = rep.get("n_fulltext_ok")
+        n_unavail = int(rep.get("n_fulltext_unavail") or 0)
+        if n_ok == 0 and n_unavail > 0:
+            bits.append(f"标记 {n_unavail} 条暂无全文")
+        elif n_unavail > 0:
+            bits.append(f"登记 {n_ft} 条全文状态（其中 {n_unavail} 条暂无全文）")
+        else:
+            bits.append(f"登记 {n_ft} 条全文状态")
     boot = (rep.get("bootstrap") or {}).get("created") or []
     if boot:
         bits.append(f"按 outline.md 的可见 doc_id 引导建池 {len(boot)} 条"

@@ -36,6 +36,9 @@ CHARS_TOLERANCE: float = 15.0
 #: 算「跑过图面体检」的工具集合：`gate.py` 与 `readiness.py` 共用单源。
 FIGURE_AUDIT_TOOLS: frozenset[str] = frozenset({"audit_figure"})
 
+#: 算「显式走了预览级 SVG 路线」的工具集合：`gate.py` 与 `readiness.py` 共用单源。
+PREVIEW_SVG_TOOLS: frozenset[str] = frozenset({"plot_svg", "diagram_svg"})
+
 #: 正文类后缀（用于写后稿面/体例只读简报）。
 PROSE_SUFFIXES: frozenset[str] = frozenset({".md", ".txt", ".tex", ".rst"})
 
@@ -44,10 +47,11 @@ GUARD_SUFFIXES: tuple[str, ...] = (".md", ".markdown", ".txt", ".rst")
 
 #: doc_id / DOI 形态（`gate.py` 大纲门与 `litpool.py` 文献池共用单源）。
 DOCID_RE = re.compile(
-    r"(?i)(?:10\.\d{4,9}/[^\s,，、;；)）\]】\"']+"
-    r"|\bkb[0-9a-z]{6,}\b"
+    r"(?i:10\.\d{4,9}/[^\s,，、;；。)）\]】\"']+)"
+    r"|(?-i:\bkb(?:[0-9a-f]{6,}|[a-z]{3}\d{3}|_[a-z0-9_]+)\b)"
     r"|\b[0-9a-f]{8,}\b"
-    r"|\b[a-z]{2,}[0-9]{3,}\b)")
+    r"|(?i:\b(?:litkb|pmid|pmcid|pmc|arxiv|cnki|wos|scopus|openalex|doc_?|ref_?)\d{2,}[a-z0-9_-]*\b)"
+)
 
 _OUTLINE_NAME_MARKS: tuple[str, ...] = ("outline", "大纲", "提纲")
 
@@ -220,6 +224,8 @@ def ensure_visuals(text: str, *, root: Any, outline_text: str = "",
                 for p in [r / n] if p.is_file()), None)
     if img is None:
         return text, {"ok": False, "reason": "工作区没有已落盘的图文件"}
+    if img.name in str(text or ""):
+        return text, {"ok": True, "skipped": f"正文已引用 {img.name}，不重复插图"}
     qa = figure_qa
     if qa is None:
         try:
@@ -329,9 +335,26 @@ def normalize_prose_file(path: Path, emit: Any = None) -> tuple[str | None, list
     return new_text, list(changes)
 
 
+def sync_draft_text_with_disk(args: dict, target: Path | None, orig_disk: str) -> dict:
+    """盘上目标稿件经交付前整理改写后，同源同步 `args['draft_text']`（避免门回退审旧稿）。"""
+    if target is None or not target.is_file():
+        return args
+    try:
+        cur_disk = target.read_text(encoding="utf-8", errors="replace")
+    except Exception:                                         # noqa: BLE001
+        return args
+    raw_dt = str((args or {}).get("draft_text") or "").strip()
+    if cur_disk and cur_disk != orig_disk and raw_dt and _norm_compare(raw_dt) in _norm_compare(orig_disk):
+        out = dict(args)
+        out["draft_text"] = cur_disk
+        return out
+    return args
+
+
 def run_pre_delivery_pipeline(args: dict, contract: Any,
                               emit: Any = None, *,
-                              root: Path | str | None = None
+                              root: Path | str | None = None,
+                              skip_visual_autofix: bool = False
                               ) -> tuple[dict, dict, dict]:
     """交付前四段确定性管线（同源同步盘上文件与 `args["draft_text"]`）。
 
@@ -354,12 +377,13 @@ def run_pre_delivery_pipeline(args: dict, contract: Any,
     base = (Path(root) if root is not None else Path.cwd()).resolve()
     out = dict(args or {})
 
-    # 1. 图表落位兜底
-    try:
-        out = ensure_visuals_for_delivery(out, contract, emit, root=base)
-    except Exception as e:                                    # noqa: BLE001
-        if emit is not None:
-            emit("visual_autofix_error", {"error": f"{type(e).__name__}: {e}"})
+    # 1. 图表落位兜底（当调用方已先行执行时可跳过，避免重复执行）
+    if not skip_visual_autofix:
+        try:
+            out = ensure_visuals_for_delivery(out, contract, emit, root=base)
+        except Exception as e:                                    # noqa: BLE001
+            if emit is not None:
+                emit("visual_autofix_error", {"error": f"{type(e).__name__}: {e}"})
 
     target = resolve_delivery_target(out, base)
     orig_disk = ""

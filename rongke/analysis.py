@@ -941,9 +941,16 @@ def _plan_args(plan: dict) -> dict:
         "x": str(plan.get("x") or ""),
         "y": str(plan.get("y") or ""),
         "group": str(plan.get("group") or ""),
-        "title": str(plan.get("title") or ""),
-        "xlabel": str(plan.get("xlabel") or plan.get("x") or ""),
+        "title": ("" if plan.get("title_auto") else str(plan.get("title") or "")),
+        "xlabel": (str(plan.get("xlabel") or "") if "xlabel" in plan
+                   else str(plan.get("x") or "")),
         "ylabel": str(plan.get("ylabel") or plan.get("y") or ""),
+        "label": (",".join(plan["label"]) if isinstance(plan.get("label"), (list, tuple))
+                  else str(plan.get("label") or "")),
+        "color": str(plan.get("color") or ""),
+        "agg": str(plan.get("agg") or ""),
+        "ref": ("" if plan.get("ref") in (None, "") else float(plan.get("ref"))),
+        "ref_label": str(plan.get("ref_label") or ""),
         "out_dir": str(plan.get("out_dir") or "."),
         "stem": str(plan.get("stem") or "figure"),
         "fit": bool(plan.get("fit", True)),
@@ -1176,8 +1183,9 @@ _BODY: dict[str, str] = {
     agg = df.groupby({group!r}, sort=True)[{y!r}].agg(["mean", "sem", "count"])
     fig, ax = plt.subplots(figsize=(WIDTH_MM / 25.4, HEIGHT_MM / 25.4))
     xs = range(len(agg))
+    single = int(agg["count"].max()) <= 1
     ax.bar(xs, agg["mean"], width=0.6, color=PALETTE[0], alpha=0.85,
-           yerr=agg["sem"].fillna(0), capsize=2,
+           yerr=None if single else agg["sem"].fillna(0), capsize=2,
            error_kw={"elinewidth": 0.6, "ecolor": PALETTE[0]})
     ax.set_xticks(list(xs))
     ax.set_xticklabels([str(k) for k in agg.index])
@@ -1188,6 +1196,8 @@ _BODY: dict[str, str] = {
     # 每根柱子上标 n —— 小样本柱状图最容易被误读成"差异显著"，
     # 把 n 印出来是成本最低的诚实。
     for i, (_, row) in enumerate(agg.iterrows()):
+        if single:
+            break
         ax.annotate("n=%d" % int(row["count"]), (i, 0), xytext=(0, 2),
                     textcoords="offset points", ha="center", va="bottom",
                     fontsize=7)
@@ -1442,79 +1452,111 @@ _BODY: dict[str, str] = {
     return fig
 ''',
     "barh": '''def draw(df):
-    """横向柱：标签长的时候优于竖柱。
-
-    ★ 为什么这是个独立图型而不是 bar 加个参数：
-      竖柱遇到长标签只有两条路 —— 转 45°（占高度、还容易撞）或者缩字号
-      （撞 6pt 下限）。横向柱让标签自然横排，是**版面问题**的正解，
-      不是审美偏好。
-    """
+    # 横向柱：长标签 / 逐条对比。
+    # ★ 2026-11-28 重写。旧版对同一类别的多行**静默求均值**：文献汇总表里
+    #   「腺苷」两行（原生质体 UV 95.8%、ARTP+EMS 160.2%）被平均成 128%，
+    #   图的核心结论（复合诱变优于单一诱变）被抹掉，审计却全绿。
+    #   现在由工具层先判语义（analysis._bar_semantics）再画：
+    #     AGG == "none" —— 逐行画：标签 = x + 区分列，颜色 = 分组列（带图例），
+    #                       组内按数值降序、组间留空隙；
+    #     AGG == "mean" —— 才聚合，柱端写出每类 n，图例写明「行 → 类」。
     df, n_before, n_after = clean(df, [{y!r}])
-    # ★★ 2026-10-26 修两处，都在渲染图上看得见：
-    #
-    #   ① **顺序错了**。原写法 `groupby(x).mean().sort_values()` 是按
-    #      **数值**排序 —— 时间序列画出来是 `01-30, 01-27, 01-24, 01-21,
-    #      01-15, 01-18, 01-12, 01-06, 01-09, 01-03`，日期整个乱掉。
-    #      一张"按时间排列"的图不按时间排，比排序不好看严重得多：
-    #      读者会顺着柱子读趋势，读到的是假的。
-    #      正确做法：x 能解析成日期就按**时间**排；否则保留数据里原有的
-    #      组序（`sort=False`）—— 分类变量的顺序应当由数据决定，
-    #      不该被均值大小重排。
-    #   ② **图例压柱**。`loc="lower right"` 正好落在最短那根柱和它的
-    #      数值标签上（实测 3 处碰撞）。给 y 轴两端留出一点余量，
-    #      再把图例放到轴外下方 —— 横向柱图的纵向空间本来就不该用来
-    #      放图例，那会挤掉一根柱。
-    _d = df.copy()
-    _dx = pd.to_datetime(_d[{x!r}], errors="coerce")
-    # 只有当**全部**标签都能解析成日期时才按时间排，否则保留原序
-    if _dx.notna().all():
-        _d = _d.assign(_ord=_dx)
-        agg = _d.groupby({x!r}, sort=False)[{y!r}].mean()
-        _first = _d.groupby({x!r}, sort=False)["_ord"].first()
-        agg = agg.reindex(_first.sort_values().index)
+    AGG = {agg!r} or "mean"
+    LABEL_COLS = [c for c in {label!r}.split(",") if c and c in df.columns]
+    COLOR = {color!r} if {color!r} in df.columns else ""
+    d = df.reset_index(drop=True).copy()
+    order = []
+    if AGG == "none":
+        lab = d[{x!r}].astype(str)
+        for c in LABEL_COLS:
+            lab = lab + " · " + d[c].astype(str)
+        d["_lab"] = lab
+        if COLOR:
+            d["_g"] = d[COLOR].astype(str)
+            order = list(dict.fromkeys(d["_g"]))
+            d["_gi"] = d["_g"].map(dict((k, i) for i, k in enumerate(order)))
+            d = d.sort_values(["_gi", {y!r}], ascending=[True, False], kind="stable")
+        else:
+            d = d.sort_values({y!r}, ascending=False, kind="stable")
+        labels = [str(v) for v in d["_lab"]]
+        vals = [float(v) for v in d[{y!r}]]
+        groups = [str(v) for v in d["_g"]] if COLOR else [""] * len(d)
+        counts = [1] * len(d)
     else:
-        agg = _d.groupby({x!r}, sort=False)[{y!r}].mean()
-    labels = [str(k) for k in agg.index]
+        _dx = pd.to_datetime(d[{x!r}], errors="coerce")
+        g = d.assign(_ord=_dx).groupby({x!r}, sort=False)
+        agg = g[{y!r}].mean()
+        cnt = g[{y!r}].count()
+        if _dx.notna().all():
+            idx = g["_ord"].first().sort_values().index
+            agg, cnt = agg.reindex(idx), cnt.reindex(idx)
+        labels = [str(k) for k in agg.index]
+        vals = [float(v) for v in agg.values]
+        groups = [""] * len(vals)
+        counts = [int(v) for v in cnt.values]
+    is_aggregated = AGG != "none" and len(df) > len(vals)
+    pos = []
+    cur = 0.0
+    prev = None
+    for gname in groups:
+        if prev is not None and gname != prev:
+            cur += 0.45
+        pos.append(-cur)
+        cur += 1.0
+        prev = gname
+    if COLOR:
+        bar_colors = [PALETTE[order.index(gname) % len(PALETTE)] for gname in groups]
+    else:
+        bar_colors = PALETTE[0]
     fig, ax = plt.subplots(figsize=(WIDTH_MM / 25.4, HEIGHT_MM / 25.4))
-    ypos = range(len(agg))
-    ax.barh(list(ypos), agg.values, height=0.65,
-            color=[PALETTE[i % len(PALETTE)] for i in range(len(agg))],
-            edgecolor="white", linewidth=0.5)
-    ax.set_yticks(list(ypos))
+    ax.barh(pos, vals, height=0.68, color=bar_colors, edgecolor="white", linewidth=0.5)
+    ax.set_yticks(pos)
     ax.set_yticklabels(labels)
-    # 上下各留半根柱的余量：柱子不会贴着轴边，也给数值标签留出落地空间
-    ax.set_ylim(-0.75, len(agg) - 0.25)
+    ax.set_ylim(min(pos) - 0.75, max(pos) + 0.75)
     ax.set_xlabel({ylabel!r})
-    ax.set_ylabel({xlabel!r})
-    # 数值直接标在柱端 —— 横向柱最容易犯的错是"读者得拿尺子量"。
-    span = float(agg.max() - agg.min()) or 1.0
-    for i, v in enumerate(agg.values):
-        ax.text(v + span * 0.01, i, "%.3g" % v, va="center", ha="left", fontsize=7)
-    # 右侧留出数值标签的横向空间，否则最长的柱会把它的数字挤出轴外
-    _lo, _hi = ax.get_xlim()
-    ax.set_xlim(_lo, _hi + span * 0.14)
+    if {xlabel!r}:
+        ax.set_ylabel({xlabel!r})
+    lo = min(0.0, min(vals))
+    span = (max(vals) - lo) or 1.0
+    for p_, v, c in zip(pos, vals, counts):
+        txt = "%.1f" % v if abs(v) < 1000 else "%.0f" % v
+        if txt.endswith(".0"):
+            txt = txt[:-2]
+        if is_aggregated:
+            txt = "%s (n=%d)" % (txt, c)
+        ax.text(v + span * 0.012, p_, txt, va="center", ha="left", fontsize=7)
+    ax.set_xlim(lo, max(vals) + span * (0.30 if is_aggregated else 0.16))
+    REF = {ref!r}
+    if REF != "":
+        REF = float(REF)
+        ax.axvline(REF, color="#666666", linewidth=0.7, linestyle=(0, (3, 2)), zorder=0)
+        ax.set_ylim(min(pos) - 0.75, max(pos) + 1.15)
+        ax.text(REF + span * 0.01, max(pos) + 0.8, {ref_label!r} or ("%g" % REF),
+                ha="left", va="center", fontsize=6, color="#555555")
+        ax.set_xlim(min(lo, REF), max(max(vals), REF) + span * (0.30 if is_aggregated else 0.16))
+    ax.tick_params(axis="y", length=0)
     if {title!r}:
         ax.set_title({title!r}, loc="left")
-    # ★★ 图例位置：四种放法试下来，只有"整体图的底部"是稳的。
-    #
-    #   ① `ax.legend(loc="lower right")`    —— 压在最短柱的数值标签上；
-    #   ② `bbox_to_anchor=(0.5,-0.09)`      —— 压住 x 轴标题 `biomass`；
-    #   ③ `bbox_to_anchor=(0.5,-0.16)`      —— 仍压轴标题（重叠比例变小而已）；
-    #   ④ `loc="lower right"` 再放回轴内    —— 又回到①。
-    #
-    #   根因：`bbox_to_anchor` 是**轴坐标**，而 `tight_layout()` 之后轴的位置
-    #   会变，轴标题和轴外图例永远在抢同一块地方，谁先谁后取决于运行时刻。
-    #   所以不要在轴坐标系里放。改用 **figure 级图例**（`fig.legend`）固定在
-    #   整张图底边，然后用 `subplots_adjust` 显式把轴的下边界抬起来 ——
-    #   轴内和轴外各占各的带，互不相干，也就没有"谁挤谁"的问题。
-    fig.legend(handles=[matplotlib.patches.Patch(
-                   facecolor=PALETTE[0], edgecolor="none",
-                   label="mean of %d rows, %d categories" % (len(df), len(agg)))],
-               loc="lower center", bbox_to_anchor=(0.5, 0.005),
-               ncol=1, fontsize=6, frameon=False, handlelength=1.4)
-    fig.tight_layout(rect=(0, 0.075, 1, 1))
-    print("rows %d -> %d after numeric coercion; %d categories"
-          % (n_before, n_after, len(agg)), file=sys.stderr)
+    handles = []
+    if COLOR:
+        handles = [matplotlib.patches.Patch(facecolor=PALETTE[i % len(PALETTE)],
+                                            edgecolor="none", label=str(k))
+                   for i, k in enumerate(order)]
+    elif is_aggregated:
+        handles = [matplotlib.patches.Patch(
+            facecolor=PALETTE[0], edgecolor="none",
+            label="各类均值（%d 行 → %d 类）" % (len(df), len(vals)))]
+    if handles:
+        ncol = min(len(handles), 3)
+        nrow = (len(handles) + ncol - 1) // ncol
+        fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.005),
+                   ncol=ncol, fontsize=6.5, frameon=False, handlelength=1.2,
+                   columnspacing=1.4)
+        fig.tight_layout(rect=(0, min(0.4, (3.0 + 4.0 * nrow) / HEIGHT_MM), 1, 1))
+    else:
+        fig.tight_layout()
+    print("rows %d -> %d after numeric coercion; mode=%s; %d bars; color=%s"
+          % (n_before, n_after, AGG, len(vals), COLOR or "-"), file=sys.stderr)
     return fig
 ''',
     "stacked_area": '''def draw(df):
@@ -1995,9 +2037,129 @@ def new_workdir(base: str | Path, tag: str = "plot") -> Path:
     return d
 
 
+#: 列名里带这些词 ⇒ 是「出处」列（文献/作者），不拿来当柱标签或配色。
+_CITE_HINT = ("source", "ref", "cite", "author", "doi", "pmid",
+              "文献", "来源", "出处", "作者", "参考")
+
+
+def _is_cite_col(name: str) -> bool:
+    low = str(name).lower()
+    return any(h in low for h in _CITE_HINT)
+
+
+#: 列名里带这些词 ⇒ 更像「处理/分组」，优先拿来配色。
+_GROUP_HINT = ("treat", "method", "group", "condition", "strategy", "type",
+               "处理", "方法", "策略", "条件", "组", "类型", "诱变")
+
+
+def _color_rank(c: "Column", names: list[str]) -> tuple:
+    low = str(c.name).lower()
+    hinted = any(h in low for h in _GROUP_HINT)
+    return (0 if hinted else 1, c.n_unique, names.index(c.name))
+
+
+def _bar_semantics(rows: list[dict], cols: list[Column], plan: dict, *,
+                   agg: str = "", color: str = "", label: str = "") -> list[str]:
+    """柱图画之前先判「能不能求均值」，并把判定写进 plan。
+
+    同一类别有多行时，只有**其余分类列也都相同**（真重复测量）才允许求均值；
+    若这些行在别的分类列（处理、菌株、条件）上取值不同，均值会把不同条件
+    混成一个数 —— 这类图程序全退出 0、审计全绿，结论却是错的。
+    此时改为逐行横向柱：颜色 = 处理/分组列，标签 = 类别 · 区分列。
+    """
+    kind = str(plan.get("kind") or "")
+    if kind not in ("bar", "barh"):
+        return []
+    agg = str(agg or "").strip().lower()
+    if agg not in ("", "none", "mean"):
+        raise ValueError(f"agg 只能是 none（逐行画）或 mean（同类求均值），拿到 {agg!r}")
+    names = [c.name for c in cols]
+    y = str(plan.get("y") or "")
+    key = str((plan.get("group") or plan.get("x")) if kind == "bar" else plan.get("x") or "")
+    for nm, what in ((color, "color"), (label, "label")):
+        for one in [v.strip() for v in str(nm or "").split(",") if v.strip()]:
+            if one not in names:
+                raise ValueError(f"{what}={one!r} 不是表里的列（有：{', '.join(names)}）")
+    if not key or key not in names:
+        return []
+    buckets: dict[str, list[dict]] = {}
+    for r in rows:
+        buckets.setdefault(str(r.get(key, "")), []).append(r)
+    dup = [v for v in buckets.values() if len(v) > 1]
+    others = [c for c in cols if c.name not in (key, y) and not c.is_numeric
+              and (c.is_category or c.kind == "text")]
+    varying = [c for c in others
+               if any(len({str(r.get(c.name, "")) for r in v}) > 1 for v in dup)]
+    notes: list[str] = []
+    if agg == "mean":
+        plan["agg"] = "mean"
+        if varying:
+            notes.append(
+                "⚠️ 你要求对「%s」求均值，但同一类别下 %s 取值不同 —— 均值会把不同"
+                "条件混成一个数。除非这正是你要的，请改用 agg='none'。"
+                % (key, "、".join(c.name for c in varying)))
+        return notes
+    if not dup and not color:
+        if kind == "barh":
+            plan["agg"] = "none"
+        return notes
+    if dup and not varying and agg != "none":
+        plan["agg"] = "mean"
+        if kind == "barh":
+            notes.append("「%s」每类有多行且其余分类列一致，按重复测量取均值，柱端标 n。" % key)
+        return notes
+    if not color:
+        pool = [c for c in others if not _is_cite_col(c.name)
+                and 2 <= c.n_unique <= len(PALETTE) and c.n_unique < len(rows)]
+        if pool:
+            color = min(pool, key=lambda c: _color_rank(c, names)).name
+    if not label:
+        pool = [c for c in varying if c.name != color and not _is_cite_col(c.name)]
+        if pool:
+            label = min(pool, key=lambda c: (c.n_unique, names.index(c.name))).name
+    switched = kind != "barh"
+    old_x = str(plan.get("x") or "")
+    plan.update({"kind": "barh", "x": key, "group": "", "agg": "none",
+                 "color": color, "label": label})
+    if "xlabel" not in plan or plan.get("xlabel") in ("", key, old_x, label):
+        plan["xlabel"] = ""
+    n = len(rows)
+    n_leg = 0
+    if color:
+        n_leg = (len({str(r.get(color, "")) for r in rows}) + 2) // 3
+    plan["height_mm"] = round(max(float(plan.get("height_mm") or 62.0),
+                                  18.0 + 6.2 * n + 4.0 * n_leg), 1)
+    if dup:
+        notes.append(
+            "已拦下一次静默求均值：「%s」同一类别有多行，且它们在 %s 上取值不同。"
+            "现按**逐行**画（%s%s），不把不同条件平均成一个数。"
+            "确实要均值请显式传 agg='mean'。"
+            % (key, "、".join(c.name for c in varying) or "其他列",
+               "颜色=" + color if color else "单色",
+               "，标签=" + key + " · " + label if label else ""))
+    if switched:
+        notes.append("图型由 bar 改为 barh：逐条对比且标签较长时横向柱更易读。")
+    return notes
+
+
+def _label_warnings(plan: dict) -> list[str]:
+    """轴标签还是程序列名（increase_pct / yield_1e7_per_g）时提醒改成可读名。"""
+    out = []
+    for key, axis in (("ylabel", "数值轴"), ("xlabel", "类别轴")):
+        v = str(plan.get(key) or "")
+        if v and re.fullmatch(r"[A-Za-z0-9_.]+", v) and ("_" in v or v.islower()):
+            out.append("%s标签仍是列名 %r —— 期刊图上不能出现程序变量名，"
+                       "请重调并传 %s='含义（单位）'，如 '增产幅度（%%）'。"
+                       % (axis, v, key))
+    return out
+
+
 def analyze(path: str | Path, *, kind: str = "", x: str = "", y: str = "",
             group: str = "", title: str = "", width_mm: float = COL_WIDTH_MM,
             lo: str = "", hi: str = "", ys: list[str] | tuple[str, ...] | str = (),
+            xlabel: str | None = None, ylabel: str | None = None,
+            label: str = "", color: str = "", agg: str = "",
+            ref: float | str | None = None, ref_label: str = "",
             out_dir: str | Path | None = None, emit: bool = True,
             python_exe: str | None = None, timeout: float = 300.0) -> dict:
     """一条龙：读表 → 测形状 → 选图型 → 生成脚本 → 跑 → 回收产物。
@@ -2032,6 +2194,22 @@ def analyze(path: str | Path, *, kind: str = "", x: str = "", y: str = "",
         plan["ys"] = ([str(c) for c in ys]
                       if isinstance(ys, (list, tuple))
                       else [c.strip() for c in str(ys).split(",") if c.strip()])
+    warnings = _bar_semantics(rows, cols, plan, agg=agg, color=color, label=label)
+    if ref in (None, "") and plan.get("kind") in ("bar", "barh") and re.search(
+            r"(of|vs|to)_?(parent|control|ck|wt|wild)|相对|对照|出发", str(plan.get("y") or ""), re.I):
+        ref, ref_label = 100.0, (ref_label or "出发菌株 = 100%")
+        warnings.append("数值是相对出发菌株/对照的百分比：已自动画 100% 基准线；"
+                        "若基准不是 100，请显式传 ref。")
+    if ref not in (None, ""):
+        plan["ref"] = float(ref)
+        plan["ref_label"] = str(ref_label or "")
+    if xlabel is not None:
+        plan["xlabel"] = str(xlabel)
+    if ylabel:
+        plan["ylabel"] = str(ylabel)
+    warnings += _label_warnings(plan)
+    if warnings:
+        plan["warnings"] = warnings
     work = Path(out_dir) if out_dir else new_workdir(p.parent)
     # ★ 显式给的 out_dir 也要建 —— `new_workdir()` 自己建，但传进来的路径不会。
     #   不建就是个 `FileNotFoundError`，而且报的位置（write_text）离真因（目录不存在）很远。
@@ -2084,6 +2262,7 @@ _ROLE_OF: dict[str, tuple[str, str]] = {
     "paired":      ("配对增量", "同一单位在两种条件下的变化量"),
     "heatmap":     ("矩阵结构化", "「{x}」与「{y}」之间的相关结构"),
     "hist":        ("单变量分布", "「{x}」自身的分布形状"),
+    "barh":        ("条目间对比", "各条目「{y}」的大小对比"),
 }
 
 

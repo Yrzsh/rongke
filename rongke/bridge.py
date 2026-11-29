@@ -90,8 +90,19 @@ def _wrap_kb_ingest_precheck(inner):
 
     @functools.wraps(inner)
     def kb_ingest(*args, **kwargs):
+        # 容错：剥除上游不认的冗余参数（如模型误传的 out_dir / dir），并把 list 形态 paths 归一化
+        if "VAR_KEYWORD" not in {str(p.kind.name) for p in sig.parameters.values()}:
+            for extra_k in ("out_dir", "dir"):
+                if extra_k not in sig.parameters:
+                    kwargs.pop(extra_k, None)
+        if isinstance(kwargs.get("paths"), (list, tuple)):
+            kwargs["paths"] = ",".join(str(x).strip() for x in kwargs["paths"] if str(x).strip())
         bound = sig.bind_partial(*args, **kwargs)
         bound.apply_defaults()
+        if isinstance(bound.arguments.get("paths"), (list, tuple)):
+            bound.arguments["paths"] = ",".join(
+                str(x).strip() for x in bound.arguments["paths"] if str(x).strip()
+            )
         spec = str(bound.arguments.get("paths") or "")
         keep: list[str] = []
         not_pdf: list[str] = []
@@ -1013,8 +1024,23 @@ def _wrap_kb_search(inner, workbench_dir: Path):
 _KB_INDEX_DEFAULT_N = 40
 
 
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    """返回文件 `(mtime_ns, size)` 指纹，取不到时返回 `None`。"""
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+
+
 def _kb_index(workbench_dir: Path):
     """生成 `kb_index` 的执行体。独立于 workbench 的反射路 —— 这是荣珂自己的工具。"""
+    _cache: dict[str, object] = {
+        "sig": None,
+        "items": None,
+        "full_listed": False,
+        "resp": {},
+    }
 
     def kb_index(query: str = "", page: int = 1, n: int = _KB_INDEX_DEFAULT_N) -> str:
         w = _import_workbench(workbench_dir)
@@ -1024,35 +1050,103 @@ def _kb_index(workbench_dir: Path):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             lib, _root = mgr("")
-        items = lib._load_library()
 
-        q = (query or "").strip().lower()
+        sig = _stat_sig(Path(str(_root)) / "library.json") if _root else None
+        if sig is not None and _cache["sig"] == sig and _cache["items"] is not None:
+            items = _cache["items"]
+        else:
+            items = lib._load_library()
+            _cache["sig"] = sig
+            _cache["items"] = items
+            _cache["full_listed"] = False
+            _cache["resp"] = {}
+
+        q_raw = (query or "").strip().lower()
+        branches: list[list[str]] = []
+        if q_raw:
+            for part in q_raw.split("|"):
+                terms = [t for t in part.split() if t]
+                if terms:
+                    branches.append(terms)
+
+        per = max(1, min(int(n or _KB_INDEX_DEFAULT_N), 50))
+        req_pg = max(1, int(page or 1))
+        cache_key = (q_raw, req_pg, per)
+        resp_map: dict = _cache["resp"]  # type: ignore[assignment]
+        if sig is not None and cache_key in resp_map:
+            cached_payload = dict(resp_map[cache_key])
+            cached_payload["cached"] = True
+            cached_payload["note"] = (
+                "★ 库未发生新增入库，直接复用本轮索引结果；"
+                "请勿重复调用 kb_index，直接用 kb_read 或 kb_bibtex。\n"
+                + str(cached_payload.get("note") or "")
+            )
+            return json.dumps(cached_payload, ensure_ascii=False)
+
         rows = []
         for it in items:
             did = it.get("id") or it.get("doc_id") or ""
             title = (it.get("title") or "").replace("\n", " ").strip()
             year = str(it.get("year") or "")
-            if q and q not in f"{title} {year} {did}".lower():
+            hay = f"{title} {year} {did}".lower()
+            if branches and not any(all(t in hay for t in br) for br in branches):
                 continue
-            rows.append({
+            row: dict[str, object] = {
                 "doc_id": did,
                 "title": title,
                 "year": year,
                 # 如实标"抽出了文本"，不是"原件还在"（本仓记过这个区别）
                 "fulltext": bool(it.get("has_fulltext")),
-            })
+            }
+            raw_auth = it.get("authors") or it.get("author") or ""
+            if isinstance(raw_auth, (list, tuple)):
+                raw_auth = ", ".join(str(x).strip() for x in raw_auth if str(x).strip())
+            s_auth = str(raw_auth).strip()
+            if s_auth:
+                if len(s_auth) > 60 and "," in s_auth:
+                    parts = [p.strip() for p in s_auth.split(",") if p.strip()]
+                    if len(parts) > 3:
+                        s_auth = ", ".join(parts[:3]) + "..."
+                row["authors"] = (s_auth[:57] + "...") if len(s_auth) > 60 else s_auth
+            s_doi = str(it.get("doi") or "").strip()
+            if s_doi:
+                row["doi"] = s_doi
+            s_jrn = str(it.get("journal") or it.get("venue") or "").strip()
+            if s_jrn:
+                row["journal"] = (s_jrn[:37] + "...") if len(s_jrn) > 40 else s_jrn
+            rows.append(row)
 
         total = len(rows)
         # ★ 上限 50 同样是标定值，不是拍的：n=100 时最坏页 12,024 字符 > 12,000，
         #   回包被截断成坏 JSON（我的负控就是这么抓到的）。50 是实测仍在上限内
         #   的最大值（11,139），留 861 字符余量；默认取 40 再留一层。
-        per = max(1, min(int(n or _KB_INDEX_DEFAULT_N), 50))
         n_pages = max(1, (total + per - 1) // per)
-        pg = max(1, min(int(page or 1), n_pages))
+        pg = max(1, min(req_pg, n_pages))
         start = (pg - 1) * per
         chunk = rows[start:start + per]
 
-        return json.dumps({
+        note = (
+            "这是**全库清单**（doc_id + 标题 + 年份），按页给，"
+            "回包恒在长度上限内，所以 `total`/`n_pages` 是可信的边界 —— "
+            "不必再用多次 kb_search 去拼全库。"
+            "支持用 `|` 一次联查多个关键词（如 `被毛孢|冬虫夏草|Hirsutella`）。"
+            "要看某条的内容用 kb_read；要按主题找段落用 kb_search。"
+            "要给参考文献取权威元数据用 kb_bibtex。"
+        )
+        was_full_before = bool(_cache["full_listed"])
+        if not q_raw and pg == 1 and pg >= n_pages:
+            _cache["full_listed"] = True
+            note = (
+                f"★ 全库共 {len(items)} 条已在此页完整列出（has_more=false），"
+                "请勿再换关键词重复调用 kb_index。\n" + note
+            )
+        elif q_raw and was_full_before and sig is not None:
+            note = (
+                f"★ 提示：本轮此前已通过 kb_index() 列出全部 {len(items)} 篇文献（库未新增），"
+                "无需拆词反复盘库，可直接用 kb_read / kb_bibtex。\n" + note
+            )
+
+        payload: dict[str, object] = {
             "ok": True,
             "query": query,
             "total": total,            # 命中的**全部**条数
@@ -1062,12 +1156,17 @@ def _kb_index(workbench_dir: Path):
             "has_more": pg < n_pages,
             "library_total": len(items),   # 库里一共多少条（不受 query 影响）
             "items": chunk,
-            "note": ("这是**全库清单**（doc_id + 标题 + 年份），按页给，"
-                     "回包恒在长度上限内，所以 `total`/`n_pages` 是可信的边界 —— "
-                     "不必再用多次 kb_search 去拼全库。"
-                     "要看某条的内容用 kb_read；要按主题找段落用 kb_search。"
-                     "要给参考文献取权威元数据用 kb_bibtex。"),
-        }, ensure_ascii=False)
+            "note": note,
+        }
+        if q_raw and was_full_before and sig is not None:
+            payload["cached"] = True
+
+        if sig is not None:
+            if len(resp_map) >= 64:
+                resp_map.clear()
+            resp_map[cache_key] = dict(payload)
+
+        return json.dumps(payload, ensure_ascii=False)
 
     return kb_index
 
@@ -1078,7 +1177,8 @@ KB_INDEX_SCHEMA = {
         "query": {
             "type": "string",
             "description": "可选。子串过滤（匹配标题/年份/doc_id），留空=全库。"
-                           "例：『被毛孢』『原生质体』『冬虫夏草』。",
+                           "支持用 `|` 一次联查多个关键词（如 `被毛孢|原生质体|冬虫夏草`），"
+                           "勿拆成十几次单词反复调用。",
         },
         "page": {"type": "integer", "description": "第几页，从 1 起。默认 1。"},
         "n": {"type": "integer",
@@ -1088,6 +1188,319 @@ KB_INDEX_SCHEMA = {
                              "要多看就翻页，不要加大 n。"},
     },
 }
+
+
+def _parse_bib_entries(raw_bib: str) -> list[tuple[str, str, dict[str, str]]]:
+    """用花括号深度扫描解析 BibTeX 条目，自动忽略条目外游离的 abstract 碎片。"""
+    s = str(raw_bib or "")
+    entries: list[tuple[str, str, dict[str, str]]] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        at = s.find("@", i)
+        if at < 0:
+            break
+        m_head = re.match(r"@([A-Za-z]+)\s*\{\s*([^,\s{}]+)\s*,?", s[at:])
+        if not m_head:
+            i = at + 1
+            continue
+        etype = m_head.group(1).lower()
+        ekey = m_head.group(2).strip()
+        brace_pos = s.find("{", at)
+        depth = 0
+        j = brace_pos
+        while j < n:
+            ch = s[j]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if depth != 0:
+            body_end = n
+            i = n
+        else:
+            body_end = j
+            i = j + 1
+        inner = s[at + m_head.end():body_end]
+        fields: dict[str, str] = {}
+        k = 0
+        m_len = len(inner)
+        while k < m_len:
+            while k < m_len and inner[k] in " \t\r\n,":
+                k += 1
+            if k >= m_len:
+                break
+            m_fk = re.match(r"([A-Za-z][A-Za-z0-9_\-]*)\s*=\s*", inner[k:])
+            if not m_fk:
+                nl = inner.find("\n", k)
+                k = nl + 1 if nl >= 0 else m_len
+                continue
+            fk = m_fk.group(1).lower()
+            k += m_fk.end()
+            if k >= m_len:
+                break
+            if inner[k] == "{":
+                d2 = 0
+                start_v = k + 1
+                while k < m_len:
+                    if inner[k] == "{":
+                        d2 += 1
+                    elif inner[k] == "}":
+                        d2 -= 1
+                        if d2 == 0:
+                            val = inner[start_v:k]
+                            k += 1
+                            break
+                    k += 1
+                else:
+                    val = inner[start_v:]
+            elif inner[k] == '"':
+                k += 1
+                start_v = k
+                while k < m_len and inner[k] != '"':
+                    if inner[k] == "\\" and k + 1 < m_len:
+                        k += 2
+                        continue
+                    k += 1
+                val = inner[start_v:k]
+                if k < m_len and inner[k] == '"':
+                    k += 1
+            else:
+                m_bare = re.match(r"([^,\r\n}]+)", inner[k:])
+                val = m_bare.group(1) if m_bare else ""
+                k += len(val)
+            fields[fk] = re.sub(r"\s+", " ", val).strip()
+        entries.append((etype, ekey, fields))
+    return entries
+
+
+def _clean_bibtex_payload(
+    raw_bibtex: str,
+    norm_ids: list[str] | None = None,
+    lib_meta: dict[str, dict] | None = None,
+    *,
+    include_abstract: bool = False,
+) -> tuple[str, list[dict], list[str]]:
+    """剥离摘要膨胀并修补 BibTeX 逗号/外置块，同时输出结构化文献元数据与缺作者清单。"""
+    parsed = _parse_bib_entries(raw_bibtex)
+    if not parsed:
+        return str(raw_bibtex or "").strip(), [], []
+
+    ids_in = [str(x).strip() for x in (norm_ids or []) if str(x).strip()]
+    meta_by_id = {str(k).lower(): v for k, v in (lib_meta or {}).items() if isinstance(v, dict)}
+    meta_by_doi: dict[str, dict] = {}
+    meta_by_title: dict[str, dict] = {}
+    for _did, _rec in meta_by_id.items():
+        _d = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", str(_rec.get("doi") or "").strip().lower()).rstrip(".")
+        if _d:
+            meta_by_doi[_d] = _rec
+        _t = re.sub(r"[\W_]+", "", str(_rec.get("title") or "").lower())
+        if _t:
+            meta_by_title[_t] = _rec
+
+    def _fmt_authors_str(v) -> str:
+        if isinstance(v, (list, tuple)):
+            return " and ".join(str(x).strip() for x in v if str(x).strip())
+        return str(v or "").strip()
+
+    def _authors_display(v: str) -> str:
+        if " and " in v:
+            parts = [p.strip() for p in re.split(r"\s+and\s+", v) if p.strip()]
+            return ", ".join(parts)
+        return v
+
+    clean_blocks: list[str] = []
+    items: list[dict] = []
+    missing_authors_ids: list[str] = []
+    same_len = len(ids_in) == len(parsed) and len(ids_in) > 0
+
+    for idx, (etype, ekey, fields) in enumerate(parsed):
+        f = dict(fields)
+        if not include_abstract:
+            f.pop("abstract", None)
+
+        cand_id = ids_in[idx] if same_len else ""
+        rec = meta_by_id.get(cand_id.lower()) if cand_id else None
+        if rec is None and f.get("doi"):
+            nd = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", f["doi"].strip().lower()).rstrip(".")
+            rec = meta_by_doi.get(nd)
+        if rec is None and f.get("title"):
+            nt = re.sub(r"[\W_]+", "", f["title"].lower())
+            rec = meta_by_title.get(nt)
+        if not cand_id and rec is not None:
+            cand_id = str(rec.get("id") or rec.get("doc_id") or "").strip()
+
+        if rec is not None:
+            if not f.get("author"):
+                ra = _fmt_authors_str(rec.get("authors") or rec.get("author") or "")
+                if ra:
+                    f["author"] = ra
+            for bib_k, rec_keys in (
+                ("journal", ("journal", "venue", "container_title")),
+                ("year", ("year",)),
+                ("volume", ("volume",)),
+                ("number", ("issue", "number")),
+                ("pages", ("pages",)),
+                ("doi", ("doi",)),
+            ):
+                if not f.get(bib_k):
+                    for rk in rec_keys:
+                        rv = str(rec.get(rk) or "").strip()
+                        if rv:
+                            f[bib_k] = rv
+                            break
+
+        order_keys = ["title", "author", "year", "journal", "booktitle", "volume", "number", "pages", "doi"]
+        seen_k = set()
+        field_lines: list[str] = []
+        for k in order_keys + [kk for kk in f if kk not in order_keys]:
+            if k in seen_k or not f.get(k):
+                continue
+            seen_k.add(k)
+            field_lines.append(f"  {k} = {{{f[k]}}}")
+        clean_blocks.append(f"@{etype}{{{ekey},\n" + ",\n".join(field_lines) + "\n}")
+
+        auth_disp = _authors_display(f.get("author") or "")
+        jrn = f.get("journal") or f.get("booktitle") or ""
+        miss: list[str] = []
+        if not auth_disp:
+            miss.append("authors")
+            if cand_id:
+                missing_authors_ids.append(cand_id)
+        if not jrn:
+            miss.append("journal")
+        items.append({
+            "doc_id": cand_id or ekey,
+            "key": ekey,
+            "authors": auth_disp,
+            "title": f.get("title") or "",
+            "journal": jrn,
+            "year": f.get("year") or "",
+            "volume": f.get("volume") or "",
+            "issue": f.get("number") or f.get("issue") or "",
+            "pages": f.get("pages") or "",
+            "doi": f.get("doi") or "",
+            "missing_meta": miss,
+        })
+
+    return "\n\n".join(clean_blocks), items, missing_authors_ids
+
+
+def _wrap_kb_bibtex(inner, workbench_dir: Path):
+    """给 `kb_bibtex` 挂磁盘指纹缓存、默认摘要剥离与元数据结构化输出（严格保持输入 ids 顺序）。"""
+    sig = inspect.signature(inner)
+    _cache: dict[str, object] = {"sig": None, "resp": {}, "seen_ids": set()}
+
+    def _lib_ctx(library: str) -> tuple[tuple[int, int] | None, dict[str, dict]]:
+        try:
+            w = _import_workbench(workbench_dir)
+            mgr = getattr(w, "_kb_module", None)
+            if mgr is None:
+                return None, {}
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                lib, _root = mgr(library)
+            lsig = _stat_sig(Path(str(_root)) / "library.json") if _root else None
+            meta: dict[str, dict] = {}
+            try:
+                for it in (lib._load_library() or []):
+                    if isinstance(it, dict):
+                        did = str(it.get("id") or it.get("doc_id") or "").strip().lower()
+                        if did:
+                            meta[did] = it
+            except Exception:                              # noqa: BLE001
+                meta = {}
+            return lsig, meta
+        except Exception:                                  # noqa: BLE001
+            return None, {}
+
+    @functools.wraps(inner)
+    def kb_bibtex(*args, **kwargs):
+        inc_abs = bool(kwargs.pop("include_abstract", False)) if "include_abstract" not in sig.parameters else False
+        bound = sig.bind_partial(*args, **kwargs)
+        bound.apply_defaults()
+        if "include_abstract" in sig.parameters:
+            inc_abs = bool(bound.arguments.get("include_abstract", False))
+        raw_ids = bound.arguments.get("ids", "")
+        if isinstance(raw_ids, (list, tuple)):
+            norm_list = [str(x).strip() for x in raw_ids if str(x).strip()]
+        else:
+            s_ids = str(raw_ids or "").strip()
+            norm_list = [x.strip() for x in re.split(r"[,;\s]+", s_ids) if x.strip()] if s_ids else []
+        norm_ids = ",".join(norm_list)
+        if "ids" in sig.parameters:
+            bound.arguments["ids"] = norm_ids
+        lib_name = str(bound.arguments.get("library") or "").strip()
+
+        cur_sig, lib_meta = _lib_ctx(lib_name)
+        if cur_sig is not None and _cache["sig"] != cur_sig:
+            _cache["sig"] = cur_sig
+            _cache["resp"] = {}
+            _cache["seen_ids"] = set()
+
+        resp_map: dict = _cache["resp"]  # type: ignore[assignment]
+        seen_ids: set[str] = _cache["seen_ids"]  # type: ignore[assignment]
+        cache_key = (lib_name, norm_ids, inc_abs)
+
+        if cur_sig is not None and cache_key in resp_map:
+            obj = dict(resp_map[cache_key])
+            obj["cached"] = True
+            note = str(obj.get("note") or "")
+            msg = "★ 本批 doc_id 在本轮之前已导出过（库未改动），直接复用缓存，请勿重复调用 kb_bibtex。"
+            obj["note"] = (f"{msg} {note}".strip() if msg not in note else note)
+            return json.dumps(obj, ensure_ascii=False)
+
+        raw = inner(*bound.args, **bound.kwargs)
+        if not isinstance(raw, str):
+            return raw
+
+        try:
+            obj = json.loads(raw)
+        except Exception:                                  # noqa: BLE001
+            return raw
+        if not isinstance(obj, dict):
+            return raw
+
+        if obj.get("ok") and isinstance(obj.get("bibtex"), str):
+            clean_bib, items, missing_authors_ids = _clean_bibtex_payload(
+                obj["bibtex"], norm_list, lib_meta, include_abstract=inc_abs
+            )
+            obj["bibtex"] = clean_bib
+            if items:
+                obj["items"] = items
+            obj["abstract_stripped"] = not inc_abs
+            if missing_authors_ids:
+                obj["missing_authors_ids"] = missing_authors_ids
+                warn_msg = (
+                    f"⚠️ 其中 {len(missing_authors_ids)} 篇在本地题录中缺作者信息"
+                    f"（{', '.join(missing_authors_ids[:8])}）：严禁编造 Zhang Y / Wang Y 等占位作者！"
+                    "有 DOI 请批量调 verify_citation(dois=...) 补齐，无 DOI 请用 kb_read(page_from=1, page_to=1) 读首页题录。"
+                )
+                prev_note = str(obj.get("note") or "")
+                obj["note"] = f"{warn_msg} {prev_note}".strip() if warn_msg not in prev_note else prev_note
+
+        if cur_sig is not None:
+            if len(resp_map) >= 64:
+                resp_map.clear()
+            resp_map[cache_key] = dict(obj)
+
+        if obj.get("ok") and norm_list:
+            was_subset = all(did in seen_ids for did in norm_list)
+            seen_ids.update(norm_list)
+            if was_subset:
+                note = str(obj.get("note") or "")
+                msg = (
+                    "★ 提示：这批 doc_id 在本轮前序步骤已导出过且已入工作区 文献池.json，"
+                    "后续无需对已导出子集重复调用 kb_bibtex。"
+                )
+                obj["note"] = f"{msg} {note}".strip() if msg not in note else note
+
+        return json.dumps(obj, ensure_ascii=False)
+
+    return kb_bibtex
 
 
 def _wrap_kb_ask(inner, workbench_dir: Path):
@@ -1276,6 +1689,8 @@ def reflect_workbench_tools(workbench_dir: Path) -> list[tuple[str, str, dict, o
             fn = _wrap_kb_ask(fn, workbench_dir)
         elif t.name == "kb_search":
             fn = _wrap_kb_search(fn, workbench_dir)
+        elif t.name == "kb_bibtex":
+            fn = _wrap_kb_bibtex(fn, workbench_dir)
 
         desc = (getattr(t, "description", "") or "").strip()
         # 把**检索词长**这条能力边界写进工具描述 —— 模型看不见 bridge.py 的注释，
@@ -1331,6 +1746,13 @@ def reflect_workbench_tools(workbench_dir: Path) -> list[tuple[str, str, dict, o
                 "**不等于库里没有这个数字**。要逐格的表格数值，用 `kb_read` 翻到对应页取，"
                 "不要用 kb_ask 的「查不到」去否定 kb_read 能看到的内容。"
             )
+        elif t.name == "kb_bibtex":
+            desc += (
+                "\n\n  ★ 批量调用习惯：把本轮需要引用的全部 `doc_id` 用逗号拼成一次调用"
+                "（如 `ids='kb1,kb2,...'`），荣珂已自动剥离冗长 abstract（防截断），"
+                "并返回结构化 `items` 与 `missing_authors_ids`，同时自动将元数据回填至工作区 `文献池.json`；"
+                "不要对同一批或已导出过的子集反复重复调用 `kb_bibtex`。"
+            )
         out.append((
             t.name,
             desc,
@@ -1374,8 +1796,8 @@ def install_workbench(
                 "★ 与 kb_list 的区别：kb_list 的回包**会在长度上限处被截断**，"
                 "库大时看不到全库；kb_index 每页有界，回包恒带 total / page / n_pages / has_more，"
                 "所以**边界是可信的** —— 盘库用这一个工具就够，不必用几十次 kb_search 去拼。\n\n"
-                "用 query 做子串过滤（不是全文检索）：想知道『库里跟中国被毛孢有关的都有哪些』，"
-                "传 query='被毛孢' 一次调用即可。\n\n"
+                "用 query 做子串过滤（不是全文检索），支持 `|` 一次联查多个关键词："
+                "如 `query='被毛孢|冬虫夏草|Hirsutella'` 一次调用即可，勿拆成多次。\n\n"
                 "它只给清单。看内容用 kb_read；找段落用 kb_search；取参考文献元数据用 kb_bibtex。"
             ),
             parameters=KB_INDEX_SCHEMA,

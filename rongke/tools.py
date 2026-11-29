@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 # ══════════════════════ 结果锚点（Q 型缺陷的最小修复）══════════════════════
@@ -182,6 +184,7 @@ class ToolCall:
     # 当成完整结果 —— 那是 M 型缺陷（把"没看全"渲染成"看过了"）。
     orig_chars: int = -1
     ts: float = field(default_factory=time.time)
+    spill_path: str = ""                  # 截断前完整原文落盘相对路径（如 tool_results/#40-kb_bibtex.txt）
 
     def digest(self) -> str:
         h = hashlib.sha256(self.result.encode("utf-8", errors="replace")).hexdigest()
@@ -233,6 +236,7 @@ class ToolRegistry:
         self._seq = 0
         self._fp_counts: dict[str, int] = {}
         self.hooks: list = list(hooks or [])
+        self.spill_dir: Path | None = None
 
     # ── 钩子 ────────────────────────────────────────────────
     def add_hook(self, hook) -> None:
@@ -413,8 +417,30 @@ class ToolRegistry:
             self.trace.append(tc)
             return tc
 
+        call_args = dict(args)
+        if name == "diagram_svg":
+            _spec_keys = {
+                "direction", "title", "nodes", "edges", "groups", "legend",
+                "width_mm", "mode", "panels", "elements", "relations", "theme", "palette",
+            }
+            _moved = {k: call_args.pop(k) for k in list(call_args)
+                      if k in _spec_keys and call_args[k] is not None}
+            if _moved:
+                _sp = call_args.get("spec")
+                if isinstance(_sp, str):
+                    try:
+                        _sp = json.loads(_sp)
+                    except ValueError:
+                        _sp = None
+                if _sp is None:
+                    call_args["spec"] = _moved
+                elif isinstance(_sp, dict):
+                    _merged = dict(_moved)
+                    _merged.update(_sp)
+                    call_args["spec"] = _merged
+
         try:
-            out = tool.fn(**args)
+            out = tool.fn(**call_args)
             if (getattr(out, "_is_tool_result", False)
                     and callable(getattr(out, "to_json", None))):
                 text = out.to_json()
@@ -426,6 +452,11 @@ class ToolRegistry:
         except TypeError as e:
             # 参数不匹配是最常见的模型失误，单独报清楚
             text, ok, err = "", False, f"参数不匹配: {e}"
+            _leaked = [str(k) for k in call_args if "<" in str(k) or ">" in str(k)]
+            if _leaked:
+                err += (f"\n  ⚠ 参数名里混进了工具调用标记（{', '.join(_leaked)[:160]}）："
+                        f"这是一次格式损坏的调用，不是工具故障。"
+                        f"请把要调用的工具**分开、各自单独**重新调用，参数名只用：{self._usage_hint(tool)}")
         except Exception as e:
             # ⚠️ 这里**刻意不挂 traceback**（2026-09-19 实测删掉，理由要留着）：
             #    原实现是 `err = f"{type(e).__name__}: {e}"` 再 `+= format_exc(limit=3)`，
@@ -439,9 +470,29 @@ class ToolRegistry:
             #    栈帧对模型零价值（它改不了我们的代码），要调试就看 CLI/控制台/trace。
             text, ok, err = "", False, f"{type(e).__name__}: {e}"
 
-        orig_chars = len(text)
-        if len(text) > truncate:
-            text = text[:truncate] + f"\n…（结果过长，已截断，原长 {len(text)} 字符）"
+        full_text = text
+        orig_chars = len(full_text)
+        spill_path = ""
+        if len(full_text) > truncate:
+            if self.spill_dir is not None:
+                try:
+                    sd = Path(self.spill_dir)
+                    sd.mkdir(parents=True, exist_ok=True)
+                    safe = "".join(c if (c.isalnum() or c in "-_") else "_" for c in name)[:40]
+                    fn = f"#{int(seq)}-{safe}.txt"
+                    target = sd / fn
+                    tmp = sd / f".{fn}.tmp"
+                    tmp.write_text(full_text, encoding="utf-8")
+                    os.replace(tmp, target)
+                    spill_path = f"{sd.name}/{fn}"
+                except Exception:
+                    spill_path = ""
+            if spill_path:
+                text = (full_text[:truncate]
+                        + f"\n…（结果过长，已截断，原长 {orig_chars} 字符；"
+                        + f"完整原文已落盘 {spill_path}，可用 read_file 分段读回）")
+            else:
+                text = full_text[:truncate] + f"\n…（结果过长，已截断，原长 {orig_chars} 字符）"
         # 报错同样要设上限：**成功有截断、失败没有**是个不对称 ——
         # 一个失败的工具（尤其把整个目录清单/上游 body 拼进消息的那种）能注入无限长文本，
         # 而它同样每一步重发。上限与成功路径共用同一个 `truncate`，不引入第二套阈值。
@@ -451,7 +502,7 @@ class ToolRegistry:
         tc = ToolCall(seq=seq, id=tcid, name=name, args=args, ok=ok,
                       ms=int((time.time() - t0) * 1000), result=text, error=err,
                       fingerprint=fp, domain=tool.domain, mutating=tool.mutating,
-                      orig_chars=orig_chars)
+                      orig_chars=orig_chars, spill_path=spill_path)
         self.trace.append(tc)
 
         for hook in self.hooks:
@@ -497,9 +548,11 @@ ESSENTIAL_TOOLS = ("deliver_task", "report_blocker",
 DEFAULT_TOOL_PRIORITIES: dict[str, int] = {
     "read_file": 10,
     "write_file": 10,
+    "edit_file": 10,
     "subagent": 15,
     "kb_coverage": 20,
     "convert_pdf": 25,
+    "paper_studio": 25,
     "plot_data": 30,
     "plot_svg": 30,
     "audit_figure": 30,
@@ -514,8 +567,6 @@ DEFAULT_TOOL_PRIORITIES: dict[str, int] = {
     "deck_slide": 80,
     "diagram_svg": 80,
     "manuscript_check": 80,
-    "manuscript_desk": 80,
-    "manuscript_fix": 80,
     "paper_status": 80,
     "typeset": 80,
     "typeset_export": 80,

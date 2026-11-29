@@ -154,6 +154,28 @@ _JARGON = re.compile(
 # ── 绝对化表述（软）─────────────────────────────────────────
 # 分两档：强档命中一处就提（这些词在学术论断里基本站不住）；
 # 弱档攒够 3 处才提 —— 「完全一致」有时是正当的，出现一次不算病。
+_QUANT_100_PCT_CTX = re.compile(
+    r"以.{0,12}为\s*100%|设为\s*100%|记为\s*100%|作为\s*100%|对照.{0,10}100%"
+    r"|(?:回收率|存活率|纯度|转化率|致死率|抑菌率|萌发率|再生率|检出率|扩增率|得率|保留率|准确率|覆盖率|一致率|比例|占比|达到?|约|至|为)\s*100%"
+    r"|100%\s*(?:的)?(?:虫体|子座|样品|菌株|基因|序列|提取|对照|基线|组)"
+)
+
+
+def _find_rhetorical_abs_strong(text: str) -> list[str]:
+    """抽取修辞性绝对化强词，跳过表格/题注行与定量基线语境下的 100%。"""
+    hits: list[str] = []
+    for ln in str(text or "").splitlines():
+        s = ln.lstrip()
+        if s.startswith("|") or re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?(?:图|表|Figure|Fig\.?|Table|Tab\.?)\s*\d+", s, re.I):
+            continue
+        for m in _ABS_STRONG.finditer(ln):
+            tok = m.group(0)
+            if tok == "100%":
+                ctx = ln[max(0, m.start() - 18):min(len(ln), m.end() + 18)]
+                if _QUANT_100_PCT_CTX.search(ctx):
+                    continue
+            hits.append(tok)
+    return hits
 _ABS_STRONG = re.compile(
     r"毫无疑问|毋庸置疑|无可辩驳|千真万确|毫无例外|无一例外|"
     r"决不可能|绝不可能|从未(?:出现|发生|观察到|见诸)|从来没有|"
@@ -304,12 +326,14 @@ _TYPO_DOUBLE = re.compile(
 
 # ── 点列行首 ────────────────────────────────────────────────
 _BULLET = re.compile(
-    r"^\s*(?:[-*•·▪]|"
+    r"^\s*(?:[-•·▪]|"
+    r"\*(?!\*)(?!\S+\*)|"
     r"\d{1,2}\s*[.)、]|"
     r"[（(]\s*\d{1,2}\s*[）)]|"
     r"[（(]\s*[一二三四五六七八九十]\s*[）)]|"
     r"[一二三四五六七八九十]\s*[、.])"
 )
+_REF_ITEM_HEAD = re.compile(r"^\s*[\[［〔]\s*\d+\s*[\]］〕]")
 
 # 硬门阈值（**只此一处** —— 曾经重复定义过一遍，那正是"两处真相"的形状）
 _MAX_SENTENCE_HARD = 120       # 单句超过它 → 硬拦（中文论文最常见病）
@@ -451,14 +475,57 @@ def count_chars(text: str) -> int:
     return len(_CJK.findall(text)) + len(_LATIN_WORD.findall(text))
 
 
+_MD_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_MD_TABLE_SEP = re.compile(r"^\s*\|?[\s:\-|+]+\|?\s*$")
+_MD_HEADING = re.compile(r"^\s*#{1,6}\s+\S")
+_MD_IMAGE = re.compile(r"^\s*!\[[^\]]*\]\([^)]+\)\s*$")
+_MD_CAPTION = re.compile(
+    r"^\s*(?:\*{1,2})?(?:图|表|Figure|Fig\.?|Table|Tab\.?)\s*\d{1,2}(?:[\s　:：.．、]|$)",
+    re.I,
+)
+
+
+def _prose_indexed(text: str, refs_at: int = -1) -> list[tuple[int, str]]:
+    """抽取纯正文段落（保留原非空行序号，排除参考文献表、Markdown 表格、代码块、标题与图/表注）。
+
+    避免将三线表行或参考文献条目误判为正文点列（bullet_prose）或超长句（sentence_overlong）。
+    """
+    body = text[:refs_at] if refs_at > 0 else (text or "")
+    out: list[tuple[int, str]] = []
+    in_fence = False
+    idx = 0
+    for raw in re.split(r"\n+", body):
+        p = raw.strip()
+        if not p:
+            continue
+        idx += 1
+        if p.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if _MD_TABLE_ROW.match(p) or ("|" in p and "-" in p and _MD_TABLE_SEP.match(p)):
+            continue
+        if _MD_HEADING.match(p) or _MD_IMAGE.match(p) or _MD_CAPTION.match(p):
+            continue
+        if p.startswith("<!--") and p.endswith("-->"):
+            continue
+        out.append((idx, p))
+    return out
+
+
 def _paragraphs(text: str) -> list[str]:
     return [p.strip() for p in re.split(r"\n+", text or "") if p.strip()]
 
 
-def _sentences(paras: list[str]) -> list[tuple[str, int, int]]:
+def _sentences(paras: list[str] | list[tuple[int, str]]) -> list[tuple[str, int, int]]:
     """→ [(句子, 段号(从1), 句号(从1))]"""
     out: list[tuple[str, int, int]] = []
-    for pi, p in enumerate(paras, 1):
+    for pos, item in enumerate(paras, 1):
+        if isinstance(item, tuple):
+            pi, p = item
+        else:
+            pi, p = pos, item
         si = 0
         for raw in _SENT_END.split(p):
             s = raw.strip()
@@ -561,8 +628,10 @@ def lint(text: str, target_chars: int | None = None,
     disp_unit = (str(caps.flag("chars", "display_unit", "chars"))
                  if caps is not None else "chars")
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    refs_at = _refs_offset(text)
     paras = _paragraphs(text)
-    sents = _sentences(paras)
+    prose_indexed = _prose_indexed(text, refs_at)
+    sents = _sentences(prose_indexed)
     issues: list[Issue] = []
 
     cjk = len(_CJK.findall(text))
@@ -596,7 +665,6 @@ def lint(text: str, target_chars: int | None = None,
     # ── 字数口径：剔除文末文献表（踩坑清单第 19 条）──────────
     # 期刊上限按「含表图、剔除文献表」核。若把文献表算进正文，
     # 一份正常长度的稿子会被判「超限」，模型于是去砍正文 —— 砍错地方，且不报错。
-    refs_at = _refs_offset(text)
     chars_excl_refs = count_chars(text[:refs_at]) if refs_at > 0 else chars
     # ── 文献条目数（2026-10-24）──────────────────────────────
     # 用户要求：**综述的参考文献最少 50 篇**。
@@ -685,7 +753,7 @@ def lint(text: str, target_chars: int | None = None,
 
     # ── B. 结构 ─────────────────────────────────────────────
     if not allow_lists:
-        bullet_paras = [i for i, p in enumerate(paras, 1) if _BULLET.match(p)]
+        bullet_paras = [pi for pi, p in prose_indexed if _BULLET.match(p)]
         if bullet_paras:
             issues.append(Issue(
                 "hard", "bullet_prose",
@@ -776,7 +844,10 @@ def lint(text: str, target_chars: int | None = None,
             "hard", "punct_double",
             "出现连续标点（如「。。」「，，」）",
             "删掉重复标点；省略号统一用「……」"))
-    half = _HALF_PUNCT.findall(text)
+    body_for_punct = text[:refs_at] if refs_at > 0 else text
+    body_for_punct = re.sub(r"^[ \t]*\|.*\|[ \t]*$", "", body_for_punct, flags=re.M)
+    body_for_punct = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", body_for_punct)
+    half = _HALF_PUNCT.findall(body_for_punct)
     if half:
         issues.append(Issue(
             "soft", "punct_halfwidth",
@@ -802,13 +873,14 @@ def lint(text: str, target_chars: int | None = None,
     # 引注写进正文，就必须可核验 —— 那一半由 gate 联动台账判定（见 gate.py 第 7 条）。
     # 这里管的是另一半：**编号顺序**。工作台的门禁只校验「[n] 的 n == 参考文献表条目序号」，
     # 那是自洽，不是期刊要求；于是逆序编号能一路全绿地交付出去。
-    cites = cite_re.findall(text)
-    num_cites = cite_num_re.findall(text)
-    ay_cites = _CITE_AY.findall(text)
+    cite_body = text[:refs_at] if refs_at > 0 else text
+    cites = cite_re.findall(cite_body)
+    num_cites = cite_num_re.findall(cite_body)
+    ay_cites = _CITE_AY.findall(cite_body)
     cite_seq: list[int] = []
     if num_cites:
         seen: set[int] = set()
-        for m in cite_num_re.finditer(text):
+        for m in cite_num_re.finditer(cite_body):
             for n in _expand_cite_group(m.group(1)):
                 if n not in seen:
                     seen.add(n)
@@ -871,8 +943,16 @@ def lint(text: str, target_chars: int | None = None,
     # ── J. 多段结尾同构（软）────────────────────────────────
     # 加章节、补图表时最容易长出来的病：每段都用同一个尾巴收束，读起来像填表。
     # 它不是错句 —— 单看每段都通顺，只有**横向比**才看得出来。
-    tail4, idx4 = _tail_repeat(paras, 4, 3)
-    tail2, idx2 = _tail_repeat(paras, 2, 4)
+    body_para_count = len(_paragraphs(text[:refs_at])) if refs_at > 0 else len(paras)
+    paras_for_tail = [
+        "" if (i >= body_para_count
+               or p.lstrip().startswith(("|", "#", "![", "图 ", "表 "))
+               or _REF_ITEM_HEAD.match(p))
+        else p
+        for i, p in enumerate(paras)
+    ]
+    tail4, idx4 = _tail_repeat(paras_for_tail, 4, 3)
+    tail2, idx2 = _tail_repeat(paras_for_tail, 2, 4)
     if tail4:
         issues.append(Issue(
             "soft", "tail_same",
@@ -886,7 +966,7 @@ def lint(text: str, target_chars: int | None = None,
             "若是有意的排比可忽略；若不是，把其中几段的落点换掉"))
 
     # ── K. 绝对化表述（软）──────────────────────────────────
-    abs_strong = _ABS_STRONG.findall(text)
+    abs_strong = _find_rhetorical_abs_strong(text)
     abs_weak = _ABS_WEAK.findall(text)
     if abs_strong or len(abs_weak) >= 3:
         seen_abs: list[str] = []
@@ -993,14 +1073,35 @@ def lint(text: str, target_chars: int | None = None,
 
 
 def _adjacent_repeat(sents: list[tuple[str, int, int]], n: int = 4) -> str:
-    """相邻两句有 ≥6 字的连续重合片段 → 判定重复。返回重合片段。"""
-    prev = ""
-    for s, _, _ in sents:
+    """相邻两句有 ≥6 字的连续重合片段 → 判定重复。排除全稿高频专名/主题词。"""
+    cleaned: list[tuple[str, int]] = []
+    frag_paras: dict[str, set[int]] = {}
+    frag_counts: dict[str, int] = {}
+    for s, pi, _ in sents:
         clean = re.sub(r"[\s，。；：！？、（）()「」“”\"']", "", s)
+        cleaned.append((clean, pi))
+        if len(clean) >= 6:
+            seen_in_sent: set[str] = set()
+            for i in range(len(clean) - 5):
+                frag = clean[i:i + 6]
+                frag_counts[frag] = frag_counts.get(frag, 0) + 1
+                if frag not in seen_in_sent:
+                    seen_in_sent.add(frag)
+                    frag_paras.setdefault(frag, set()).add(pi)
+
+    prev = ""
+    for clean, _ in cleaned:
         if len(prev) >= n and len(clean) >= n:
             for i in range(len(clean) - 5):
                 frag = clean[i:i + 6]
                 if frag in prev:
+                    cjk_n = len(_CJK.findall(frag))
+                    if 0 < cjk_n < 4:
+                        continue
+                    if cjk_n == 0 and (any(ch.isdigit() for ch in frag) or "/" in frag or len(re.findall(r"[A-Za-z]", frag)) < 6):
+                        continue
+                    if frag_counts.get(frag, 0) >= 4 and len(frag_paras.get(frag, set())) >= 3:
+                        continue
                     return f"「{frag}」"
         if len(clean) >= n:
             prev = clean

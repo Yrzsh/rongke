@@ -172,6 +172,18 @@ check("allow_lists=True 时 metrics 记账为 0", r.metrics["bullet_paras"], 0)
 r2 = lint(BULLETS)
 check("allow_lists=False 时 metrics 记真实条数", r2.metrics["bullet_paras"], 3)
 
+# 回归：Markdown 加粗/斜体起手不是点列（真实任务 `**摘要：**` 曾误中 bullet_prose）
+BOLD_OPEN = (
+    "**摘要：** 中国被毛孢育种研究近年来取得进展，本文综述其菌株选育与发酵工艺优化。\n\n"
+    "**关键词：** 中国被毛孢；育种；发酵\n\n"
+    "*注：* 以上内容为示例段落，不构成点列。"
+)
+check("Markdown 加粗/斜体起手 → 不算 bullet_prose",
+      "bullet_prose" in codes(lint(BOLD_OPEN)), False)
+check("单个 * 星号点列仍拦 bullet_prose",
+      "bullet_prose" in hard_codes(lint(BULLETS.replace("1. ", "* ").replace("2. ", "* ").replace("3. ", "* "))),
+      True)
+
 print("\n═══ 6. 句法门 ═══")
 # 最长句 125 字（实测），越过 120 硬线
 LONG_ONE = ("本研究以冬虫夏草为对象，在四川甘孜的三个试验点连续观测了寄主幼虫的存活情况、"
@@ -414,6 +426,18 @@ check("_tail_repeat 命中", _tail_repeat(["甲乙丙丁戊", "X乙丙丁戊", "
       ("乙丙丁戊", [1, 2, 3]))
 check("_tail_repeat 不足 need → 不报", _tail_repeat(["甲乙丙丁戊", "X乙丙丁戊"], 4, 3), ("", []))
 
+# 回归：参考文献表多条同年份结尾（2025.）不算正文结尾同构
+REFS_2025 = (
+    "第一段正文讨论中国被毛孢的菌株筛选基础。\n\n"
+    "第二段正文分析诱变育种对产孢量的促进效应。\n\n"
+    "## 参考文献\n"
+    "[1] 张三. 冬虫夏草菌研究[J]. 菌物学报, 2025.\n"
+    "[2] 李四. 被毛孢发酵优化[J]. 生物工程学报, 2025.\n"
+    "[3] 王五. 代谢组学在育种中的应用[J]. 微生物学通报, 2025.\n"
+    "[4] 赵六. 菌种保藏技术规范[J]. 微生物学报, 2025."
+)
+check("参考文献表同年份结尾 → 不报 tail_same", "tail_same" in codes(lint(REFS_2025)), False)
+
 print("\n── 14.5 绝对化表述（软）──")
 # 正控：强档命中一处就报
 r = lint("该结论毫无疑问成立，且方法完全避免了主观偏差带来的干扰。")
@@ -538,6 +562,26 @@ print("\n── 14.9 _tail_repeat 的界限（段级 vs 句级）──")
 # 反向锁死它 —— 句级实现会在这里炸，而 SPARSE 是「≥70 分的正常长文」。
 check("句子重复 ≠ 段尾同构", _tail_repeat(SPARSE.split("\n"), 4, 3), ("", []))
 check("SPARSE 确为单段（前提复核）", len(SPARSE.split("\n")), 1)
+
+print("\n── 14.11 Markdown 表格与参考文献表不误触发正文硬门 ──")
+TABLE_AND_REFS = (
+    "# 原生质体融合育种综述\n\n"
+    "摘要：本文综述中国被毛孢原生质体制备与融合筛选研究进展。\n\n"
+    "## 引言\n\n"
+    "原生质体融合可突破有性杂交障碍并实现多基因性状重组[1]。如表 1 所示，不同筛选路径在通量与稳定性上差异显著[2]。\n\n"
+    "表 1　典型筛选方法参数与性能综合对照\n\n"
+    "| 筛选策略 | 作用原理与核心条件说明（多参数并列对比） | 融合子检出通量与假阳性控制边界 | 典型代表菌株与定量提升幅度（含重复次数与统计口径说明） | 文献 |\n"
+    "| --- | --- | --- | --- | --- |\n"
+    "| 1. 双灭活互补 | 紫外联合热灭活阻断亲本再生并依赖互补恢复活力 | 中等通量且无需预先构建营养缺陷型标记突变体 | 中国被毛孢融合子发酵虫草素产量提升 1.8 倍（n=3，p<0.05） | [1] |\n"
+    "| 2. 表型高通量 | 液滴微流控联合荧光分选实现单克隆水平快速富集 | 极高通量但依赖可量化的细胞外分泌物或报告信号 | 菌丝体多糖与核苷合成速率分别提高 42% 与 31%（n=5） | [2] |\n\n"
+    "## 参考文献\n\n"
+    "1. Zhang S, Li W. Native protoplast fusion in Ophiocordyceps sinensis[J]. Mycologia, 2024, 116(2): 100-112.\n"
+    "2. Wang H, Chen L. High-throughput phenotypic screening of fungal hybrids[J]. Fungal Genetics, 2025, 48(1): 15-28.\n"
+)
+r_tr = lint(TABLE_AND_REFS)
+check("三线表与编号参考文献不误报 bullet_prose", "bullet_prose" in codes(r_tr), False)
+check("超长多列表格行不误报 sentence_overlong", "sentence_overlong" in codes(r_tr), False)
+check("三线表长行不误报硬问题", len(r_tr.hard()), 0)
 
 print()
 print("═══ 汇总 ═══")

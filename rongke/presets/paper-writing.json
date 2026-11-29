@@ -86,11 +86,13 @@
       "config": {
         "skills": [
           "uncertainty-and-units",
-          "workbench-paper-pitfalls",
+          "paper-spine",
+          "nature-figure",
           "nature-writing",
-          "nature-polishing"
+          "nature-polishing",
+          "nature-reviewer"
         ],
-        "max_chars": 4000
+        "max_chars": 5200
       }
     },
     {

@@ -538,6 +538,42 @@ class PdfConverter:
                                     use_ocr=use_ocr, images=images))
         return out
 
+    def analyze_multimodal(self, src: str | Path, *, doc_id: str = "",
+                           title: str = "", use_ocr: bool | None = None,
+                           images: bool | None = None,
+                           out_md: str | Path | None = None) -> dict:
+        """转换 PDF / 读取 XML 或 Markdown 后执行多模态结构化知识提取。
+
+        纯本地文件输入，拿不到或转换失败时如实返回 ok=False，不静默降级。
+        """
+        p = Path(src)
+        if not p.exists():
+            return {"ok": False, "doc_id": doc_id, "error": f"文件不存在：{p}"}
+        suf = p.suffix.lower()
+        if suf == ".pdf":
+            conv = self.convert(p, out=out_md, use_ocr=use_ocr,
+                                images=images, need_text=True)
+            if not conv.ok:
+                return {"ok": False, "doc_id": doc_id, "verdict": conv.verdict,
+                        "error": conv.error, "hint": conv.hint}
+            res = extract_multimodal_kb(
+                conv.text, doc_id=doc_id or p.stem,
+                title=title or p.stem, source_file=str(p))
+            res["pages"] = conv.pages
+            res["convert_seconds"] = conv.seconds
+            return res
+        if suf in (".md", ".markdown", ".xml", ".txt"):
+            try:
+                raw = p.read_text(encoding="utf-8", errors="replace")
+            except OSError as ex:
+                return {"ok": False, "doc_id": doc_id,
+                        "error": f"读文件失败：{type(ex).__name__}: {ex}"}
+            return extract_multimodal_kb(
+                raw, doc_id=doc_id or p.stem,
+                title=title or p.stem, source_file=str(p))
+        return {"ok": False, "doc_id": doc_id,
+                "error": f"不支持的多模态分析源格式：{suf or '(无扩展名)'}"}
+
 
 # ══════════════════════════════════════════════════════════════════
 # Obsidian：vault 就是一个装满 md 的目录
@@ -700,3 +736,361 @@ def convert_pdf(src: str, out: str = "", use_ocr: bool = False,
         d["note"] = ("**没有转换**（依赖缺失）—— 产物不存在。"
                      "不要把这次结果当成'这篇 PDF 是空的'。")
     return d
+
+
+# ══════════════════════════════════════════════════════════════════
+# 多模态知识库解析器（文本章节 + 表格模态 + 图表/视觉模态 + 定量指标）
+# ══════════════════════════════════════════════════════════════════
+
+_MM_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$", re.M)
+_MM_SEP_ROW = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{0,}:?\s*\|?\s*$")
+_MM_TAB_CAP = re.compile(
+    r"^(?:\*\*)?(?:表|Table|Tab\.?)\s*([A-Za-z0-9.\-]+)[　\s:：.、]*(.+)$", re.I)
+_MM_FIG_CAP = re.compile(
+    r"^(?:\*\*)?(?:图|Figure|Fig\.?)\s*([A-Za-z0-9.\-]+)[　\s:：.、]*(.+)$", re.I)
+_MM_MD_IMG = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+_MM_QUANT = re.compile(
+    r"(?:(?:n|N)\s*=\s*\d+(?:\s*[,，]\s*\d+)*"
+    r"|[pP]\s*[<≤=>]\s*0?\.\d+(?:[eE][+-]?\d+)?"
+    r"|\b\d+(?:\.\d+)?\s*(?:±|\+/-)\s*\d+(?:\.\d+)?\s*[A-Za-z%℃°μµ/\-]{0,16}"
+    r"|\b\d+(?:\.\d+)?\s*(?:%|％|mg/L|μg/mL|ug/mL|g/L|g/100mL|mM|μM|uM|mmol/L|"
+    r"rpm|min|h|d|℃|°C|nm|bp|kb|kDa|U/mL|fold|倍))")
+_MM_XML_FIG = re.compile(r"(?is)<fig\b[^>]*>(.*?)</fig>")
+_MM_XML_TBL = re.compile(r"(?is)<table-wrap\b[^>]*>(.*?)</table-wrap>")
+_MM_XML_SEC = re.compile(r"(?is)<sec\b[^>]*>(.*?)</sec>")
+
+
+def _strip_xml_inline(s: str) -> str:
+    txt = re.sub(r"(?s)<[^>]+>", " ", str(s or ""))
+    txt = (txt.replace("&lt;", "<").replace("&gt;", ">")
+           .replace("&quot;", '"').replace("&#39;", "'")
+           .replace("&nbsp;", " ").replace("&amp;", "&"))
+    return re.sub(r"[ \t\r\n]+", " ", txt).strip()
+
+
+def _parse_md_tables(lines: list[str]) -> list[dict]:
+    tables: list[dict] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if "|" in line and i + 1 < n and _MM_SEP_ROW.match(lines[i + 1]):
+            cols = [c.strip() for c in line.strip().strip("|").split("|")]
+            caption = ""
+            for back in range(max(0, i - 3), i):
+                prev = lines[back].strip()
+                m_cap = _MM_TAB_CAP.match(prev)
+                if m_cap:
+                    caption = prev.strip("*")
+                    break
+            rows: list[list[str]] = []
+            j = i + 2
+            while j < n and "|" in lines[j] and lines[j].strip():
+                cells = [c.strip() for c in lines[j].strip().strip("|").split("|")]
+                rows.append(cells)
+                j += 1
+            tables.append({
+                "id": f"table-{len(tables) + 1}",
+                "caption": caption or f"Table {len(tables) + 1}",
+                "columns": cols,
+                "rows": rows[:40],
+                "n_rows": len(rows),
+                "line": i + 1,
+                "modality": "table",
+            })
+            i = j
+            continue
+        i += 1
+    return tables
+
+
+def _parse_xml_tables(raw: str) -> list[dict]:
+    tables: list[dict] = []
+    for idx, m in enumerate(_MM_XML_TBL.finditer(raw), 1):
+        blk = m.group(1)
+        cap_m = re.search(r"(?is)<caption\b[^>]*>(.*?)</caption>", blk)
+        lbl_m = re.search(r"(?is)<label\b[^>]*>(.*?)</label>", blk)
+        cap = " ".join(x for x in (_strip_xml_inline(lbl_m.group(1)) if lbl_m else "",
+                                   _strip_xml_inline(cap_m.group(1)) if cap_m else "") if x)
+        cols: list[str] = []
+        rows: list[list[str]] = []
+        for tr in re.finditer(r"(?is)<tr\b[^>]*>(.*?)</tr>", blk):
+            ths = [_strip_xml_inline(x.group(1)) for x in re.finditer(r"(?is)<th\b[^>]*>(.*?)</th>", tr.group(1))]
+            tds = [_strip_xml_inline(x.group(1)) for x in re.finditer(r"(?is)<td\b[^>]*>(.*?)</td>", tr.group(1))]
+            if ths and not cols:
+                cols = ths
+            elif tds:
+                rows.append(tds)
+        tables.append({
+            "id": f"table-{idx}",
+            "caption": cap or f"Table {idx}",
+            "columns": cols,
+            "rows": rows[:40],
+            "n_rows": len(rows),
+            "modality": "table",
+        })
+    return tables
+
+
+def _parse_figures(text: str, lines: list[str], is_xml: bool) -> list[dict]:
+    figures: list[dict] = []
+    seen_caps: set[str] = set()
+    if is_xml:
+        for idx, m in enumerate(_MM_XML_FIG.finditer(text), 1):
+            blk = m.group(1)
+            lbl_m = re.search(r"(?is)<label\b[^>]*>(.*?)</label>", blk)
+            cap_m = re.search(r"(?is)<caption\b[^>]*>(.*?)</caption>", blk)
+            grp_m = re.search(r'(?is)xlink:href="([^"]+)"', blk)
+            cap = " ".join(x for x in (_strip_xml_inline(lbl_m.group(1)) if lbl_m else "",
+                                       _strip_xml_inline(cap_m.group(1)) if cap_m else "") if x)
+            if not cap:
+                cap = f"Figure {idx}"
+            panels = sorted(set(re.findall(r"(?:^|[\s(（])([a-fA-F])(?:[)）.:\s])", cap)))
+            figures.append({
+                "id": f"fig-{idx}",
+                "caption": cap,
+                "panels": panels,
+                "image_path": grp_m.group(1) if grp_m else "",
+                "modality": "figure",
+            })
+        return figures
+
+    for idx, line in enumerate(lines):
+        s = line.strip()
+        m_img = _MM_MD_IMG.search(s)
+        if m_img:
+            alt, path = m_img.group(1).strip(), m_img.group(2).strip()
+            cap = alt
+            if idx + 1 < len(lines) and _MM_FIG_CAP.match(lines[idx + 1].strip()):
+                cap = lines[idx + 1].strip().strip("*")
+            key = (cap or path).lower()
+            if key and key not in seen_caps:
+                seen_caps.add(key)
+                panels = sorted(set(re.findall(r"(?:^|[\s(（])([a-fA-F])(?:[)）.:\s])", cap)))
+                figures.append({
+                    "id": f"fig-{len(figures) + 1}",
+                    "caption": cap or Path(path).name,
+                    "panels": panels,
+                    "image_path": path,
+                    "line": idx + 1,
+                    "modality": "figure",
+                })
+            continue
+        m_cap = _MM_FIG_CAP.match(s)
+        if m_cap:
+            cap = s.strip("*")
+            key = cap.lower()
+            if key not in seen_caps:
+                seen_caps.add(key)
+                panels = sorted(set(re.findall(r"(?:^|[\s(（])([a-fA-F])(?:[)）.:\s])", cap)))
+                figures.append({
+                    "id": f"fig-{len(figures) + 1}",
+                    "caption": cap,
+                    "panels": panels,
+                    "image_path": "",
+                    "line": idx + 1,
+                    "modality": "figure",
+                })
+    return figures
+
+
+def _parse_sections(text: str, is_xml: bool) -> list[dict]:
+    sections: list[dict] = []
+    if is_xml:
+        for idx, m in enumerate(_MM_XML_SEC.finditer(text), 1):
+            blk = m.group(1)
+            tm = re.search(r"(?is)<title\b[^>]*>(.*?)</title>", blk)
+            title = _strip_xml_inline(tm.group(1)) if tm else f"Section {idx}"
+            body = _strip_xml_inline(re.sub(r"(?is)<title\b[^>]*>.*?</title>", " ", blk))
+            if body:
+                sections.append({
+                    "id": f"sec-{idx}",
+                    "title": title,
+                    "chars": len(body),
+                    "summary": body[:280],
+                    "key_sentences": _extract_key_sentences(body),
+                    "modality": "text",
+                })
+        if sections:
+            return sections
+
+    heads = list(_MM_HEADING.finditer(text))
+    if not heads:
+        clean = _strip_xml_inline(text) if is_xml else text.strip()
+        if clean:
+            sections.append({
+                "id": "sec-1",
+                "title": "正文",
+                "chars": len(clean),
+                "summary": clean[:280],
+                "key_sentences": _extract_key_sentences(clean),
+                "modality": "text",
+            })
+        return sections
+
+    for idx, hm in enumerate(heads):
+        start = hm.end()
+        end = heads[idx + 1].start() if idx + 1 < len(heads) else len(text)
+        body = text[start:end].strip()
+        title = hm.group(2).strip()
+        if not body:
+            continue
+        sections.append({
+            "id": f"sec-{len(sections) + 1}",
+            "title": title,
+            "level": len(hm.group(1)),
+            "chars": len(body),
+            "summary": re.sub(r"\s+", " ", body)[:280],
+            "key_sentences": _extract_key_sentences(body),
+            "modality": "text",
+        })
+    return sections
+
+
+def _extract_key_sentences(body: str, limit: int = 5) -> list[str]:
+    sents = [s.strip() for s in re.split(r"(?<=[。！？.!?;；])\s+|\n+", body) if len(s.strip()) >= 12]
+    scored: list[tuple[int, str]] = []
+    for s in sents:
+        if s.startswith(("#", "|", "![")):
+            continue
+        score = 0
+        if _MM_QUANT.search(s):
+            score += 3
+        if re.search(r"表明|证实|显示|提升|降低|显著|最佳|最优|机制|途径|demonstrat|indicat|significan|increas|decreas|optimi", s, re.I):
+            score += 2
+        if score > 0:
+            scored.append((score, s[:240]))
+    scored.sort(key=lambda x: -x[0])
+    out: list[str] = []
+    for _, s in scored:
+        if s not in out:
+            out.append(s)
+        if len(out) >= limit:
+            break
+    if not out and sents:
+        out.append(sents[0][:240])
+    return out
+
+
+def _extract_metrics(text: str, is_xml: bool) -> list[dict]:
+    plain = _strip_xml_inline(text) if is_xml else text
+    metrics: list[dict] = []
+    seen: set[str] = set()
+    for m in _MM_QUANT.finditer(plain):
+        val = m.group(0).strip()
+        if not val or val in seen:
+            continue
+        seen.add(val)
+        lo = max(0, m.start() - 40)
+        hi = min(len(plain), m.end() + 40)
+        ctx = re.sub(r"\s+", " ", plain[lo:hi]).strip()
+        metrics.append({
+            "value": val,
+            "context": ctx,
+            "modality": "metric",
+        })
+        if len(metrics) >= 30:
+            break
+    return metrics
+
+
+def extract_multimodal_kb(text: str, *, doc_id: str = "", title: str = "",
+                          source_file: str = "") -> dict[str, Any]:
+    """从全文（Markdown / JATS XML / 纯文本）提取多模态结构化知识库条目。
+
+    覆盖四类模态：
+      1. `text_sections`：章节与核心断言句；
+      2. `tables`：结构化表格（表题、列名、行数据）；
+      3. `figures`：图表题注、分面、关联图像路径；
+      4. `metrics`：带单位/统计量的关键定量指标。
+    同时自动生成可直接写入文献池/写作台的 `kb_cards`（每张带 `modality` 与 `quote`）。
+    空文本时如实返回 `ok=False`，绝不编造卡片。
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not raw.strip():
+        return {
+            "ok": False,
+            "doc_id": str(doc_id or ""),
+            "title": str(title or ""),
+            "error": "全文内容为空，无法执行多模态知识库分析",
+            "modalities": {"text_sections": [], "tables": [], "figures": [], "metrics": []},
+            "kb_cards": [],
+            "summary": {"n_sections": 0, "n_tables": 0, "n_figures": 0, "n_metrics": 0, "n_cards": 0},
+        }
+    is_xml = bool(re.search(r"<(?:article|jats:|sec|table-wrap|fig)\b", raw[:4000], re.I))
+    lines = raw.splitlines()
+    sections = _parse_sections(raw, is_xml)
+    tables = _parse_xml_tables(raw) if is_xml else _parse_md_tables(lines)
+    figures = _parse_figures(raw, lines, is_xml)
+    metrics = _extract_metrics(raw, is_xml)
+
+    cards: list[dict[str, Any]] = []
+    did = str(doc_id or "").strip()
+    for sec in sections[:12]:
+        for ks in sec.get("key_sentences", [])[:2]:
+            cards.append({
+                "doc_id": did,
+                "modality": "text",
+                "section": sec.get("title", ""),
+                "page": 1,
+                "claim": f"[{sec.get('title', '正文')}] {ks[:100]}",
+                "quote": ks,
+                "info_tag": sec.get("title", "正文"),
+            })
+    for tb in tables[:10]:
+        col_str = " / ".join(tb.get("columns") or [])
+        preview_row = " | ".join(tb["rows"][0]) if tb.get("rows") else ""
+        quote_str = preview_row or col_str or tb.get("caption", "")
+        cards.append({
+            "doc_id": did,
+            "modality": "table",
+            "section": tb.get("caption", "表格"),
+            "page": 1,
+            "claim": f"表格数据({tb.get('caption')})：列[{col_str}]，共 {tb.get('n_rows', 0)} 行",
+            "quote": quote_str,
+            "info_tag": f"table:{tb.get('id')}",
+        })
+    for fg in figures[:10]:
+        cap = str(fg.get("caption") or "").strip()
+        cards.append({
+            "doc_id": did,
+            "modality": "figure",
+            "section": fg.get("id", "图"),
+            "page": 1,
+            "claim": f"图表信息({fg.get('id')})：{cap[:140]}",
+            "quote": cap,
+            "image_path": fg.get("image_path", ""),
+            "info_tag": f"figure:{fg.get('id')}",
+        })
+    for mt in metrics[:8]:
+        cards.append({
+            "doc_id": did,
+            "modality": "metric",
+            "section": "定量指标",
+            "page": 1,
+            "claim": f"定量指标 {mt['value']}：{mt['context'][:120]}",
+            "quote": mt["value"],
+            "info_tag": "metric",
+        })
+
+    return {
+        "ok": True,
+        "doc_id": did,
+        "title": str(title or ""),
+        "source_file": str(source_file or ""),
+        "format": "jats-xml" if is_xml else "markdown",
+        "modalities": {
+            "text_sections": sections,
+            "tables": tables,
+            "figures": figures,
+            "metrics": metrics,
+        },
+        "kb_cards": cards,
+        "summary": {
+            "n_sections": len(sections),
+            "n_tables": len(tables),
+            "n_figures": len(figures),
+            "n_metrics": len(metrics),
+            "n_cards": len(cards),
+        },
+    }

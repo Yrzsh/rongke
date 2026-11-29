@@ -138,18 +138,37 @@ def _block(e: dict, tmp: int) -> list[str]:
 _IMG_LINE_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _CAP_LINE_RE = re.compile(
     r"^\s{0,3}(?:#{1,4}[ \t]*)?(?:\*\*)?(图|表)[ \t]*(\d+)"
-    r"[ \t]*[　\s:：、.．]+(.+?)\s*$")
+    r"[ \t]*[　\s:：、.．|｜]+(.+?)\s*$")
 _TABLE_ROW_RE = re.compile(r"^\s*\|.+\|\s*$")
 _LOCAL_IMG = (".svg", ".png", ".pdf", ".tif", ".tiff", ".jpg", ".jpeg")
 
 
 def _strip_comment(s: str) -> str:
-    return re.sub(r"<!--\s*rk:[^>]*-->\s*$", "", str(s or "")).strip()
+    t = re.sub(r"<!--\s*rk:[^>]*-->\s*$", "", str(s or "")).strip()
+    # _CAP_LINE_RE 吃掉了开头的 **，若题注整行被加粗（**表 1　题名**）会留下一对不闭合的尾 **
+    if t.endswith("**") and t.count("**") % 2 == 1:
+        t = t[:-2].strip()
+    return t
 
 
 def _stable_id(kind: str, src: str) -> str:
     stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", Path(str(src)).stem).strip("-")
     return ("fig:" if kind == "figure" else "tab:") + (stem or "inline")
+
+
+def _table_id(cap: str, known_id: set[str]) -> str:
+    """为纯中文或混合表题生成非空且唯一的稳定 id，绝不产出残缺的 'tab:'。"""
+    import hashlib
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", cap)[:24].strip("-")
+    if not slug:
+        slug = "t-" + hashlib.sha1(cap.encode("utf-8")).hexdigest()[:6]
+    base_eid = "tab:" + slug
+    eid = base_eid
+    seq = 2
+    while eid in known_id:
+        eid = f"{base_eid}-{seq}"
+        seq += 1
+    return eid
 
 
 def ensure_registry(text: str, root: "Path | str") -> dict:
@@ -185,6 +204,10 @@ def ensure_registry(text: str, root: "Path | str") -> dict:
     known_src = {str(e.get("source") or "") for e in entries}
     known_cap = {str(e.get("caption") or "") for e in entries}
     known_id = {str(e.get("id") or "") for e in entries}
+    known_body = {
+        re.sub(r"\s+", " ", str(e.get("body") or "").strip())
+        for e in entries if e.get("kind") == "table" and str(e.get("body") or "").strip()
+    }
     lines = str(text or "").splitlines()
     head_at = [(i, m.group(1)) for i, ln in enumerate(lines)
                if (m := _HEAD_RE.match(ln))]
@@ -210,6 +233,8 @@ def ensure_registry(text: str, root: "Path | str") -> dict:
         known_src.add(e["source"])
         known_cap.add(e["caption"])
         known_id.add(e["id"])
+        if e.get("kind") == "table" and str(e.get("body") or "").strip():
+            known_body.add(re.sub(r"\s+", " ", str(e["body"]).strip()))
         rep["created"].append(e["id"])
 
     # ── 图：图片行 + 后面 4 行内的「图 N」题注 ──────────────────
@@ -247,23 +272,41 @@ def ensure_registry(text: str, root: "Path | str") -> dict:
         cm = _CAP_LINE_RE.match(ln)
         if not cm or cm.group(1) != "表":
             continue
-        cap = _strip_comment(cm.group(3))
+        raw_cap = str(cm.group(3) or "").strip()
+        cap = _strip_comment(raw_cap)
         if not cap or cap in known_cap:
             continue
+        # 过滤正文呼应句（如 "表 1 汇总了不同培养基... [25]。"），只认真正表题
+        if (re.search(r"[。！？]\s*$", raw_cap)
+                or re.match(r"^(?:汇总|总结|列出|展示|比较|对比|显示|给出|说明|反映|归纳|统计)(?:了|出)?", cap)
+                or (len(cap) > 100 and ("，" in cap or "；" in cap))):
+            continue
         rows = []
+        blanks = 0
         for j in range(i + 1, len(lines)):
-            if _TABLE_ROW_RE.match(lines[j]):
-                rows.append(lines[j].strip())
-            elif rows:
+            raw_ln = lines[j]
+            if _TABLE_ROW_RE.match(raw_ln):
+                rows.append(raw_ln.strip())
+                continue
+            if rows:
                 break
+            stripped = raw_ln.strip()
+            if not stripped or stripped.startswith("<!--"):
+                blanks += 1
+                if blanks > 2:
+                    break
+                continue
+            break
         if not rows:
             continue
-        eid = "tab:" + re.sub(r"[^A-Za-z0-9_.-]+", "-", cap)[:24].strip("-")
-        if eid in known_id:
+        body_s = "\n".join(rows)
+        body_norm = re.sub(r"\s+", " ", body_s.strip())
+        if body_norm in known_body:
             continue
+        eid = _table_id(cap, known_id)
         add({"id": eid, "kind": "table", "caption": cap,
              "chapter": chapter_of(i), "claim": claim_near(i, cm.group(2)),
-             "source": "(inline)", "body": "\n".join(rows),
+             "source": "(inline)", "body": body_s,
              "tier": "preview", "qa": {"backend": "auto-bootstrap", "ok": True}})
 
     if not rep["created"]:

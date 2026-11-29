@@ -66,7 +66,12 @@ def chapter_ranges(text: str) -> list[dict]:
             continue
         if is_head is not None and not is_head(line):
             continue
-        out.append({"title": title, "start": m.start(), "head_end": m.end()})
+        lvl = len(re.match(r"^[ \t]{0,3}(#+)", line).group(1))
+        out.append({"title": title, "start": m.start(), "head_end": m.end(), "level": lvl})
+    sub_levels = [c["level"] for c in out if c["level"] >= 2]
+    if sub_levels:
+        top = min(sub_levels)
+        out = [c for c in out if c["level"] == top]
     for i, c in enumerate(out):
         c["end"] = out[i + 1]["start"] if i + 1 < len(out) else body_end
     return out

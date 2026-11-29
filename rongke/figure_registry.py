@@ -73,6 +73,34 @@ def _clean_src(s: str) -> str:
 def _clean_caption(s: str) -> str:
     return re.sub(r"<!--.*?-->", "", str(s or "")).strip()
 
+
+def _norm_cap_key(s: str) -> str:
+    """标准化题注用于宽松去重定位：去来源括号、编号、空白与常见标点。"""
+    t = _clean_caption(s)
+    t = re.sub(r"[（(]来源[:：][^）)]*[）)]", "", t)
+    t = re.sub(r"[\s\u3000:：、.．,，;；\-—_*`~\"'“”‘’\[\]()（）]", "", t)
+    return t.lower()
+
+
+def _cap_similar(reg_cap: str, line_cap: str) -> bool:
+    """判断润色微调后的题注是否指向同一图表（用于未认领题注行的宽松兜底，抗 2–4 字改写）。"""
+    if reg_cap and reg_cap in line_cap:
+        return True
+    ek = _norm_cap_key(reg_cap)
+    ck = _norm_cap_key(line_cap)
+    if len(ek) < 8 or len(ck) < 8:
+        return False
+    # 题注内含不同显式数字（如「第1张」vs「第2张」）绝不跨图误配
+    if re.findall(r"\d+", ek) != re.findall(r"\d+", ck):
+        return False
+    if ek in ck or ck in ek:
+        return True
+    eb = {ek[i:i + 2] for i in range(len(ek) - 1)}
+    cb = {ck[i:i + 2] for i in range(len(ck) - 1)}
+    if not eb or not cb:
+        return False
+    return len(eb & cb) / min(len(eb), len(cb)) >= 0.72
+
 REQUIRED = ("id", "kind", "caption", "chapter", "source")
 
 
@@ -217,13 +245,37 @@ def figure_locs(text: str, reg: dict) -> tuple[dict[str, int], dict[str, str]]:
         for eid, e in by_id.items():
             if src == _clean_src(e["source"]):
                 put(eid, m.start(), "img_src")
-    for m in CAP_ANY_RE.finditer(t):
-        cap = _clean_caption(m.group(3))
+    cap_matches = [(m.start(), _clean_caption(m.group(3))) for m in CAP_ANY_RE.finditer(t)]
+    claimed_caps: set[int] = set()
+    # 第一轮：精确子串匹配，先占坑防止其它条目误抢已有题注
+    for start_at, cap in cap_matches:
         if not cap:
             continue
         for eid, e in by_id.items():
             if e["caption"] and e["caption"] in cap:
-                put(eid, m.start(), "caption")
+                put(eid, start_at, "caption")
+                claimed_caps.add(start_at)
+    # 第二轮：仅对未匹配条目 + 未被认领的题注行做润色宽容匹配
+    for start_at, cap in cap_matches:
+        if not cap or start_at in claimed_caps:
+            continue
+        for eid, e in by_id.items():
+            if eid in pos:
+                continue
+            if e["caption"] and _cap_similar(e["caption"], cap):
+                put(eid, start_at, "caption_fuzzy")
+                claimed_caps.add(start_at)
+                break
+    # 内联表格兜底：若表题被大幅重写，按表头行（首条 Markdown 管道行）定位，防重复插第二张表
+    for eid, e in by_id.items():
+        if eid in pos or e.get("kind") != "table":
+            continue
+        body_lines = [ln.strip() for ln in str(e.get("body") or "").splitlines() if ln.strip().startswith("|")]
+        if body_lines:
+            hdr = body_lines[0]
+            at = t.find(hdr)
+            if at >= 0:
+                put(eid, at, "table_body")
     return pos, how
 
 
@@ -364,6 +416,8 @@ def render_markdown(text: str, reg: dict) -> tuple[str, dict]:
 
     new = IMG_ANY_RE.sub(img, t)
     new = ANCHOR_RE.sub("", new)
+    # 兜底剥除历史上因空 id 产生的残缺锚点（如 <!--rk:tab:-->）
+    new = re.sub(r"<!--\s*rk:(?:fig|tab):\s*-->", "", new)
     return new, {"ok": not unknown, "n_anchors": len(nums),
                  "numbering": nums, "unknown_ids": unknown,
                  "bytes": len(new.encode("utf-8")),

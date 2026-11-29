@@ -31,12 +31,14 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from typing import Any
 
 from .delivery_pipeline import (
     FIGURE_AUDIT_TOOLS,
+    PREVIEW_SVG_TOOLS,
     PROSE_SUFFIXES,
     _chapter_from_outline as _dp_chapter_from_outline,
     ensure_visuals as _dp_ensure_visuals,
@@ -190,7 +192,8 @@ def _prose_text_for_visual(root: Any, limit: int = 200_000) -> str:
 def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
                     text: str = "", caps: Any = None,
                     prev_signature: str = "", root: Any = None,
-                    detail_threshold: int = 10) -> dict[str, Any]:
+                    detail_threshold: int = 10,
+                    auto_extend_left: int = 0) -> dict[str, Any]:
     """算一份**只读**的交付就绪度简报。绝不写任何外部状态。
 
     `prev_signature` 用于去重：缺口集合没变且步数还宽裕时只出一行短报，
@@ -232,21 +235,46 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
     # ── ① 图面体检：交付门最常到最后才说的那条 ──────────────────
     needs_figure = bool(getattr(contract, "needs_figure", False))
     audited = False
+    preview_svg_done = False
+    has_submission_pdf = False
     try:
         for c in trace or []:
-            if bool(_field(c, "ok", True)) and str(_field(c, "name", "")) in FIGURE_AUDIT_TOOLS:
+            if not bool(_field(c, "ok", True)):
+                continue
+            cname = str(_field(c, "name", ""))
+            if cname in FIGURE_AUDIT_TOOLS:
                 audited = True
                 break
+            if cname in PREVIEW_SVG_TOOLS or cname == "plot_data":
+                try:
+                    d = json.loads(str(_field(c, "result", "") or "") or "{}")
+                except Exception:
+                    d = None
+                if not isinstance(d, dict):
+                    continue
+                if cname in PREVIEW_SVG_TOOLS and d.get("ok") is True and d.get("scope") == "preview":
+                    preview_svg_done = True
+                elif cname == "plot_data":
+                    run = d.get("run") or {}
+                    if isinstance(run, dict) and run.get("ok") and (run.get("pdf") or ""):
+                        has_submission_pdf = True
+                    sv = d.get("native_svg")
+                    if isinstance(sv, dict) and sv.get("ok") is True and sv.get("scope") == "preview":
+                        preview_svg_done = True
     except Exception:                                     # noqa: BLE001
         notes.append("台账不可读，图面体检状态 unknown")
     metrics["figure_audit_done"] = audited
+    metrics["preview_svg_done"] = preview_svg_done
     metrics["needs_figure"] = needs_figure
     if needs_figure and not audited:
-        gap("FIGURE_AUDIT",
-            "本任务要出图，台账里还没有一次成功的 `audit_figure` 调用",
-            "先按大纲把该有的图画出来并落盘，画完立刻调 `audit_figure`"
-            "（改过图要重跑）——别等交付门点名，那时已没步数补正",
-            stage_free=True)
+        if preview_svg_done and not has_submission_pdf:
+            notes.append("已有预览级 SVG 出图（未跑 PDF 六门）；若另有 PDF 数据图仍须调 audit_figure")
+        else:
+            gap("FIGURE_AUDIT",
+                "本任务要出图，台账里还没有一次成功的 `audit_figure` 调用",
+                "先按大纲把该有的图画出来并落盘，画完立刻调 `audit_figure`"
+                "（改过图要重跑）——别等交付门点名，那时已没步数补正",
+                stage_free=True)
 
     # ── ② 稿面：复用 build_feedback 的 lint() 单源，不另写一套 ──
     fb: dict[str, Any] = {}
@@ -299,6 +327,14 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
     # 正文 1–9 章零处呼应 —— 而所有门全绿。没有工具能定点插、也没有
     # 判据会因此开口。这里复用 visual_desk 的同一份只读判据。
     visual_counts: dict[str, Any] = {}
+    visual_text = t
+    try:
+        from pathlib import Path as _PathPre
+        _root_pre = _PathPre(root) if root is not None else _PathPre.cwd()
+        if not visual_text:
+            visual_text = _prose_text_for_visual(_root_pre)
+    except Exception:                                     # noqa: BLE001
+        visual_text = t
     if deps["visual"] is not None:
         try:
             from pathlib import Path as _Path
@@ -306,7 +342,7 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
             # chdir 到工作区，Path.cwd() 恰好对；离线复核时不是，若不给
             # root 会把「figure.png 找不到」误报成缺件。
             _root = _Path(root) if root is not None else _Path.cwd()
-            visual_text = t or _prose_text_for_visual(_root)
+            _has_studio = (_root / "写作台.json").is_file()
             vr = (deps["visual"](
                 visual_text, _root,
                 expect_visual=bool(getattr(contract, "needs_figure", False)))
@@ -317,9 +353,14 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
                 code = str(g.get("code") or "")
                 if code in ("VISUAL_APPENDIX", "VISUAL_NO_BODY_REF",
                             "VISUAL_MISSING_FILE", "VISUAL_EMPTY"):
-                    gap(code, str(g.get("detail") or code),
+                    vis_act = (
+                        "工作区正在使用 paper_studio：请用 register_figure/register_table 登记图表，"
+                        "在章节正文补充呼应后重跑 compile"
+                        if _has_studio else
                         "调 visual_place(chapter=章号, kind='table'|'figure')："
-                        "自动编号 + 插进该章 + 写题注 + 写正文呼应 + 读回验证")
+                        "自动编号 + 插进该章 + 写题注 + 写正文呼应 + 读回验证"
+                    )
+                    gap(code, str(g.get("detail") or code), vis_act)
                 elif code.startswith("VISUAL_"):
                     notes.append(f"图表体例提示：{str(g.get('detail') or '')[:90]}")
         except Exception as e:                             # noqa: BLE001
@@ -354,9 +395,10 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
         from rongke import figure_registry as FR
         base = Path(root) if root is not None else Path.cwd()
         reg, reg_status = FR.load(base)
-        has_caption = bool(t and re.search(
-            r"^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:图|表)\s*\d+", t, re.M))
-        has_image = bool(t and re.search(r"!\[[^\]]*\]\([^)]+\)", t))
+        reg_text = t or visual_text
+        has_caption = bool(reg_text and re.search(
+            r"^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:图|表)\s*\d+", reg_text, re.M))
+        has_image = bool(reg_text and re.search(r"!\[[^\]]*\]\([^)]+\)", reg_text))
         # 整篇 write_file 覆盖会把图块冲掉，此时**文本里**看不出有图，
         # 但工作区里的图产物还在 —— 一并量，否则覆盖那一刻恰好不报。
         has_asset = any(p.suffix.lower() in
@@ -373,8 +415,8 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
                 "把下一次插图改成 visual_place(..., anchor_id='fig:xxx')；"
                 "已有图可用 visual_plan 看缺口",
                 stage_free=True)
-        elif reg_status == "ok" and reg["entries"]:
-            locs, _ = FR.figure_locs(t, reg)
+        elif reg_status == "ok" and reg["entries"] and reg_text:
+            locs, _ = FR.figure_locs(reg_text, reg)
             lost = [e["id"] for e in reg["entries"] if e["id"] not in locs]
             if lost:
                 gap("FIGURE_ANCHORS_LOST",
@@ -385,7 +427,7 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
                     "再调 visual_renumber，别只改编号",
                     "重新插图或从上一版把锚点块补回来；别用 paper_status 反复查状态",
                     stage_free=True)
-            vr = FR.verify(base, t, reg)
+            vr = FR.verify(base, reg_text, reg)
             if not vr["ok"]:
                 gap("FIGURE_REGISTRY_GAPS",
                     "图表登记五连读回有缺口："
@@ -441,6 +483,54 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
         notes.append(f"文献池层读不回来（unknown，不算通过）："
                      f"{type(ex).__name__}: {ex}")
 
+    # ── ④d AI 写作工作台（若工作区存在 写作台.json 则顺带回报进度，无则静默）──
+    _aw_frozen = False
+    try:
+        from pathlib import Path as _WPath
+        _wbase = _WPath(root) if root is not None else _WPath.cwd()
+        _wstate_file = _wbase / "写作台.json"
+        if _wstate_file.is_file():
+            import sys as _sys
+            _repo_root = str(_WPath(__file__).resolve().parents[1])
+            if _repo_root not in _sys.path:
+                _sys.path.insert(0, _repo_root)
+            from aiwriter import state as _aw_state
+            _ws = _aw_state.load(_wstate_file)
+            _wst = _aw_state.compute_status(_ws)
+            _done_cnt = sum(1 for s in _wst["stages"] if s.get("done"))
+            _wf_pipe = _wst.get("workflow_pipeline") or []
+            _wf_done = sum(1 for s in _wf_pipe if s.get("done"))
+            _aw_frozen = bool(_wst.get("outline_frozen"))
+            _nxt = _wst.get("next_action") or {}
+            metrics["aiwriter"] = {
+                "revision": _ws.get("revision", 0),
+                "done_stages": _done_cnt,
+                "workflow_done": _wf_done,
+                "outline_frozen": _aw_frozen,
+                "next_action": _nxt,
+            }
+            notes.append(
+                f"AI写作台（写作台.json rev={_ws.get('revision', 0)}，"
+                f"大纲{'已冻结' if _aw_frozen else '未冻结'}）："
+                f"六环 {_done_cnt}/6 · 八步工作流 {_wf_done}/{len(_wf_pipe) or 8}，"
+                f"建议下一步 {_nxt.get('op', '')}")
+    except Exception as ex:                                  # noqa: BLE001
+        notes.append(f"AI写作台读取异常（unknown）：{type(ex).__name__}: {ex}")
+
+    # 工作流顺序提醒（只入 notes，不增设 gap 码）
+    try:
+        from pathlib import Path as _OPath
+        _obase = _OPath(root) if root is not None else _OPath.cwd()
+        _c_stages = list(getattr(contract, "stages", None) or [])
+        if t and "outline" in _c_stages and not _aw_frozen:
+            _has_outline = any((_obase / fn).is_file() for fn in ("outline.md", "大纲.md", "提纲.md"))
+            if not _has_outline:
+                notes.append(
+                    "工作流顺序提醒：建议先检索并多模态建知识库，再落盘/冻结大纲（规定每章信息与文献），"
+                    "接着先作图后分节写作，最后统一润色、拼装与检验。")
+    except Exception:                                         # noqa: BLE001
+        pass
+
     # ── ⑤ 验收标准：原样列出，不自行判定（避免造第二套真相）──────
     acceptance = [str(x) for x in (getattr(contract, "acceptance", None) or [])]
     metrics["acceptance_n"] = len(acceptance)
@@ -453,6 +543,10 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
              f"步数 {st}/{cap}，还剩 {left} 步。"
              + (f"交付前还差 {len(gaps)} 项：" if gaps
                 else "按现有读回，交付判据暂无缺口。")]
+    try:
+        ext_left = max(0, int(auto_extend_left or 0))
+    except (TypeError, ValueError):
+        ext_left = 0
     if gaps:
         for i, g in enumerate(gaps[:8], 1):
             lines.append(f"  {i}. {g['detail']}")
@@ -461,7 +555,14 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
             for i, g in enumerate(gaps[:8], 1):
                 lines.append(f"    {i}. {g['action']}")
         if left <= detail_threshold:
-            lines.append("  ⚠️ 步数已紧：停止开新的检索/读取，先把上面几项补齐再交付。")
+            if ext_left > 0:
+                lines.append(
+                    f"  ⚠️ 步数已紧（当前窗口还剩 {left} 步；若已写正文且未交付，"
+                    f"系统还可自动续步 {ext_left} 次 —— 步数**不是阻塞**，不要为此调用 report_blocker；"
+                    "请优先收尾、不要再开新检索）。"
+                )
+            else:
+                lines.append("  ⚠️ 步数已紧：停止开新的检索/读取，先把上面几项补齐再交付。")
     else:
         lines.append("  保持当前稿面，不要在无关细节上反复返工。")
     if deferred:
@@ -495,7 +596,8 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
     return {
         "advisory": True,
         "budget": {"step": st, "max_steps": cap, "left": left,
-                   "pct": round(st / cap, 3) if cap else 0.0},
+                   "pct": round(st / cap, 3) if cap else 0.0,
+                   "auto_extend_left": ext_left},
         "gaps": gaps,
         "deferred": deferred,
         "signature": signature,
@@ -510,7 +612,8 @@ def build_readiness(*, trace: Any, contract: Any, step: int, max_steps: int,
 def readiness_after_write(*, path: str, trace: Any, contract: Any,
                           step: int, max_steps: int, caps: Any = None,
                           prev_signature: str = "",
-                          root: Any = None) -> dict[str, Any] | None:
+                          root: Any = None,
+                          auto_extend_left: int = 0) -> dict[str, Any] | None:
     """`write_file` 成功后的唯一入口：读回刚落盘的全文再算。
 
     只对正文类文件触发；读不到 / 后缀不对 / 任何异常 ⇒ 返回 None，
@@ -533,7 +636,8 @@ def readiness_after_write(*, path: str, trace: Any, contract: Any,
     try:
         return build_readiness(trace=trace, contract=contract, step=step,
                                max_steps=max_steps, text=text, caps=caps,
-                               prev_signature=prev_signature, root=q.parent)
+                               prev_signature=prev_signature, root=q.parent,
+                               auto_extend_left=auto_extend_left)
     except Exception:                                     # noqa: BLE001
         return None
 

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -37,6 +38,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+import _tkit as T                                      # noqa: E402
+import rongke.license as _LIC                          # noqa: E402
 import rongke.web.server as S                          # noqa: E402
 
 ok_all = True
@@ -58,6 +61,11 @@ def truthy(label, got):
 # ⚠️ 不启动真内核：本套件要测的是**路由与入参校验**，一行都不碰内核装置。
 #    （与 web_test.py 同一手法：Rongke() 默认会 spawn Origin 子进程。）
 S.Manager.boot = lambda self: None                     # type: ignore[method-assign]
+
+_TEST_LIC_DIR = Path(tempfile.mkdtemp(prefix="rk_routes_lic_"))
+_OrigLicense = _LIC.License
+_LIC.License = lambda *a, **kw: _OrigLicense(          # type: ignore[assignment,misc]
+    root=kw.pop("root", _TEST_LIC_DIR))
 
 M = S.Manager()
 httpd = S.Server(("127.0.0.1", 0), S.Handler)
@@ -267,6 +275,11 @@ except Exception as e:                                 # noqa: BLE001
 
 httpd.shutdown()
 httpd.server_close()
+_LIC.License = _OrigLicense                            # type: ignore[assignment,misc]
+try:
+    T.stash(_TEST_LIC_DIR, "routes-lic")
+except Exception:                                      # noqa: BLE001
+    pass
 
 print("\n═══ 汇总 ═══")
 print("  全部通过 ✔" if ok_all else "  有失败 ✘")

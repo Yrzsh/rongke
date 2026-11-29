@@ -764,7 +764,10 @@ class Manager:
                     "reason": "授权子系统没起来",
                     "error": getattr(self, "license_error", "")}
         try:
-            return lic.state().to_dict()
+            d = lic.state().to_dict()
+            hb = getattr(lic, "has_backup", None)
+            d["has_backup"] = bool(hb()) if callable(hb) else False
+            return d
         except Exception as e:                             # noqa: BLE001
             return {"state": "unknown", "ok": False, "customer": "", "plan": "",
                     "expires": 0, "days_left": 0, "machine_id": mid,
@@ -3959,6 +3962,7 @@ class Handler(BaseHTTPRequestHandler):
                     "digest": lab_store.digest(slug),
                     "timeline": lab_store.timeline(slug), "metrics": mx["metrics"],
                     "progress": lab_store.project_progress(slug),
+                    "plan_audit": lab_store.audit_plan(slug),
                     "projects": lab_store.all_projects_progress()})
             except OSError as e:
                 return self._json(500, {"ok": False, "error": f"实验台账读不动：{e}"})
@@ -4555,13 +4559,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(500, {"error": f"{type(e).__name__}: {e}"})
                 return self._json(200, {"ok": True,
                                         "license": self.mgr.license_state()})
+            if action == "restore":
+                try:
+                    restored = bool(lic.restore_previous())
+                except ValueError as e:
+                    return self._json(400, {"ok": False, "error": str(e)})
+                except Exception as e:                    # noqa: BLE001
+                    return self._json(500, {"error": f"{type(e).__name__}: {e}"})
+                if not restored:
+                    return self._json(400, {"ok": False, "error": "没有可恢复的上一张激活码"})
+                return self._json(200, {"ok": True,
+                                        "license": self.mgr.license_state()})
             code = body2.get("code")
             if not isinstance(code, str) or not code.strip():
                 return self._json(400, {"error": "请把激活码填进来"})
+            if action == "preview":
+                return self._json(200, lic.inspect_code(code))
             try:
-                lic.save_code(code)
+                lic.save_code(code, check_usable=True)
             except ValueError as e:
-                # 验签不过 ⇒ 400 而不是 500：这是用户输入的问题，不是服务器坏了。
+                # 验签不过 / 机器码不符 / 已到期 ⇒ 400 而不是 500
                 return self._json(400, {"error": str(e), "ok": False})
             except Exception as e:                        # noqa: BLE001
                 return self._json(500, {"error": f"{type(e).__name__}: {e}"})
@@ -5022,6 +5039,9 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/topic/outline":
             return self._post_topic_outline()
 
+        if u.path == "/api/topic/ecosystem":
+            return self._post_topic_ecosystem()
+
         if u.path == "/api/draft/save":
             body = read_json_object(self)
             res = self.mgr.save_draft(
@@ -5053,7 +5073,17 @@ class Handler(BaseHTTPRequestHandler):
                     start_date=str(body.get("start_date") or ""),
                     default_follow_up_days=int(body.get("default_follow_up_days") or 3),
                 )
-                return self._json(200, {"ok": True, "parsed": parsed})
+                slug_p = str(body.get("slug") or "").strip()
+                pa = lab_store.audit_parsed_steps(parsed.get("steps") or [], slug=slug_p)
+                return self._json(200, {"ok": True, "parsed": parsed, "plan_audit": pa})
+            if action == "audit":
+                slug_a = str(body.get("slug") or "").strip()
+                if not slug_a:
+                    return self._json(400, {"ok": False, "error": "slug 不能为空；请先选择课题"})
+                try:
+                    return self._json(200, lab_store.audit_plan(slug_a))
+                except ValueError as e:
+                    return self._json(400, {"ok": False, "error": str(e)})
             slug = str(body.get("slug") or "").strip()
             if not slug:
                 return self._json(400, {"ok": False, "error": "slug 不能为空；请先选择课题"})
@@ -5125,12 +5155,22 @@ class Handler(BaseHTTPRequestHandler):
 
         # ★ 导师模式开关（W22-B）：字段读法与 `/api/follow` 共用 `kb_only_from`。
         mentor = kb_only_from(body)
+        req_mode = mode_from(body)
+        preset_val = str(body.get("preset") or "").strip()
+        preset_locked = bool(body.get("preset_locked"))
+        if not preset_val and not preset_locked and req_mode != "answer":
+            from ..shape import infer_preset_for_goal
+            _inf_pid, _ = infer_preset_for_goal(
+                goal, frozen if isinstance(frozen, dict) else None, answer_only=False
+            )
+            if _inf_pid:
+                preset_val = _inf_pid
 
         run, err = self.mgr.start(goal, ms,
                                   frozen if isinstance(frozen, dict) else None,
                                   mentor=mentor,
-                                  mode=mode_from(body),
-                                  preset=str(body.get("preset") or "").strip(),
+                                  mode=req_mode,
+                                  preset=preset_val,
                                   recall=recall_from(body),
                                   unattended=unattended_from(body),
                                   advisor=str(body.get("advisor") or "").strip())
@@ -5176,6 +5216,16 @@ class Handler(BaseHTTPRequestHandler):
                 #   实测就是这样：切回任务模式后契约里 answer_only 仍是 True。
                 c.answer_only = False
             preset_id = str(body.get("preset") or "").strip()
+            preset_locked = bool(body.get("preset_locked"))
+            suggested_preset = ""
+            suggested_reason = ""
+            if not preset_id and not preset_locked and not c.answer_only:
+                from ..shape import infer_preset_for_goal
+                suggested_preset, suggested_reason = infer_preset_for_goal(
+                    goal, c, answer_only=c.answer_only
+                )
+                if suggested_preset:
+                    preset_id = suggested_preset
             preset_stages: list[str] = []
             if preset_id:
                 from ..caps import merge_preset_stages
@@ -5188,6 +5238,9 @@ class Handler(BaseHTTPRequestHandler):
             if preset_id:
                 out["preset"] = preset_id
                 out["preset_stages"] = preset_stages
+            if suggested_preset:
+                out["suggested_preset"] = suggested_preset
+                out["suggested_preset_reason"] = suggested_reason
             return self._json(200, out)
         except Exception as e:
             return self._json(500, {"error": f"{type(e).__name__}: {e}"})
@@ -5238,11 +5291,15 @@ class Handler(BaseHTTPRequestHandler):
             })
         try:
             st = methods_store.state(slug)
+            t_meta = topic_store.read_topic(slug) or {}
             methods_list = []
             for m in sorted(st["methods"].values(), key=lambda item: item.get("id", "")):
                 entry = dict(m)
                 entry["patent_view"] = methods_store.patent_view(slug, m["id"])
+                if len(m.get("versions") or []) >= 2:
+                    entry["version_diff"] = methods_store.diff_versions(slug, m["id"])
                 methods_list.append(entry)
+            alerts = methods_store.patent_guard(slug, stage=str(t_meta.get("stage") or ""))
             return self._json(200, {
                 "ok": True,
                 "slug": slug,
@@ -5251,6 +5308,7 @@ class Handler(BaseHTTPRequestHandler):
                 "origins": methods_store.ORIGINS,
                 "verdicts": methods_store.VERDICTS,
                 "methods": methods_list,
+                "patent_alerts": alerts,
                 "n_retracted": st.get("n_retracted", 0),
                 "md": methods_store.render_md(slug),
             })
@@ -5320,7 +5378,11 @@ class Handler(BaseHTTPRequestHandler):
             sum_txt = plate_store.summary(str(body.get("slug") or "plate"), rep)
         except ValueError as e:
             return self._json(400, {"ok": False, "error": str(e)})
+        assay = rep.get("assay") or {}
+        underpowered = any("有效孔" in str(w) for w in (rep.get("warnings") or []))
+        qc_passed = bool(not underpowered and assay.get("zprime") is not None and float(assay["zprime"]) >= 0.5)
         lab_ev = None
+        blocker_ev = None
         if body.get("record_to_lab"):
             why = self.mgr.busy()
             if why:
@@ -5330,27 +5392,39 @@ class Handler(BaseHTTPRequestHandler):
                 return
             strain_val = str(body.get("strain") or "").strip() or None
             batch_val = str(body.get("batch") or "").strip() or None
-            code_val = str(body.get("code") or strain_val or batch_val or "PLATE").strip() or "PLATE"
+            exp_val = str(body.get("experiment_id") or "").strip() or None
+            code_val = str(body.get("code") or strain_val or batch_val or exp_val or "PLATE").strip() or "PLATE"
             try:
-                lab_ev = lab_store.record(
-                    slug, "observe",
+                rec_kw = dict(
                     code=code_val,
                     text="[板内质控] " + sum_txt.replace("\n", " ；")[:420],
                     batch=batch_val,
                     strain=strain_val,
                 )
+                if exp_val:
+                    rec_kw["experiment_id"] = exp_val
+                lab_ev = lab_store.record(slug, "observe", **rec_kw)
+                if (not qc_passed) and body.get("auto_blocker"):
+                    blocker_ev = topic_store.add_blocker(
+                        slug,
+                        f"[板内质控未过] {code_val}：{sum_txt.splitlines()[0][:100]}",
+                        tried=[sum_txt[:220]],
+                        where=exp_val or batch_val or "96孔板",
+                    )
             except (ValueError, KeyError) as e:
                 return self._json(400, {"ok": False, "error": str(e)})
             except OSError as e:
                 return self._json(500, {"ok": False, "error": f"实验台账写不动：{e}"})
         return self._json(200, {
             "ok": True,
+            "qc_passed": qc_passed,
             "report": rep,
             "summary": sum_txt,
             "wells_parsed": len(wells),
             "high": high,
             "low": low,
             "lab_event": lab_ev,
+            "blocker_event": blocker_ev,
         })
 
     def _post_topic_outline(self) -> None:
@@ -5410,6 +5484,7 @@ class Handler(BaseHTTPRequestHandler):
                                 method=x.get("method") or "",
                                 controls=x.get("controls") or "",
                                 n=x.get("n") or "",
+                                feeds=x.get("feeds") or [],
                                 expect_days=expect_days,
                                 depends_on=x.get("depends_on") or [],
                                 note=x.get("note") or "",
@@ -5428,133 +5503,66 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(400, {"ok": False, "error": f"未知的 action：{action}"})
 
     def _get_topic_ecosystem(self, qs: dict) -> None:
-        from .. import (
-            advisor as advisor_store,
-            lab as lab_store,
-            methods as methods_store,
-            outline as outline_store,
-            topic as topic_store,
-        )
+        from .. import ecosystem as eco_store, topic as topic_store
         slug = self._resolve_topic_for_read(qs, topic_store)
         if slug is None:
             return
         if not slug:
             return self._json(200, {"ok": True, "no_topic": True, "slug": "", "next_steps": []})
+        adv_slug = (qs.get("advisor") or [""])[0].strip()
         try:
-            t_view = topic_store.status_view(slug)
-            ol = outline_store.load(slug)
-            ol_rep = outline_store.reconcile(slug)
-            lab_prog = lab_store.project_progress(slug)
-            lab_st = lab_store.state(slug)
-            m_st = methods_store.state(slug)
-            p_views = [methods_store.patent_view(slug, mid) for mid in sorted(m_st["methods"])]
-            adv_list = advisor_store.list_all()
-        except OSError as e:
+            res = eco_store.diagnose_ecosystem(slug, advisor_slug=adv_slug)
+        except (ValueError, OSError) as e:
             return self._json(500, {"ok": False, "error": f"课题生态状态读取失败：{e}"})
+        return self._json(200, res)
 
-        lab_counts = lab_prog.get("counts") or {}
-        n_overdue = int(lab_counts.get("overdue_total") or 0)
-        n_today = len((lab_prog.get("schedule") or {}).get("today") or [])
-        open_blockers = int(t_view.get("open_total") or 0)
+    def _post_topic_ecosystem(self) -> None:
+        body = read_json_object(self)
+        from .. import ecosystem as eco_store, lab as lab_store, topic as topic_store
+        action = str(body.get("action") or "").strip().lower()
+        if action in ("audit_plan", "handoff"):
+            slug = str(body.get("slug") or "").strip() or topic_store.current()
+            if not slug or not topic_store.valid_slug(slug) or topic_store.read_topic(slug) is None:
+                return self._json(404 if slug else 400, {"ok": False, "error": f"课题不存在或为空：{slug}"})
+            try:
+                if action == "audit_plan":
+                    return self._json(200, lab_store.audit_plan(slug))
+                pack = eco_store.compile_handoff_pack(
+                    slug,
+                    target=str(body.get("target") or "manuscript"),
+                    advisor_slug=str(body.get("advisor") or ""),
+                )
+                return self._json(200, {"ok": True, "pack": pack})
+            except (ValueError, KeyError) as e:
+                return self._json(400, {"ok": False, "error": str(e)})
+            except OSError as e:
+                return self._json(500, {"ok": False, "error": f"生态数据包读取失败：{e}"})
 
-        next_steps: list[dict[str, str]] = []
-        if ol is None:
-            next_steps.append({
-                "kind": "outline",
-                "priority": "high",
-                "text": "尚未建立结构化开题大纲，建议新建大纲并绑定章节数据需求与供数实验",
-                "action": "edit_outline",
-            })
-        elif ol_rep.get("starved"):
-            next_steps.append({
-                "kind": "outline",
-                "priority": "high",
-                "text": f"开题大纲有 {len(ol_rep['starved'])} 项数据需求缺少实验供应，建议一键推入实验台待办",
-                "action": "plan_to_lab",
-            })
-        if n_overdue > 0 or n_today > 0:
-            next_steps.append({
-                "kind": "lab",
-                "priority": "high" if n_overdue > 0 else "medium",
-                "text": f"实验台有 {n_overdue} 项已逾期、{n_today} 项今日到期跟进，建议前往实验台处理",
-                "action": "open_lab",
-            })
-        if any(pv.get("verdict") == "check_first" for pv in p_views):
-            next_steps.append({
-                "kind": "methods",
-                "priority": "medium",
-                "text": "部分实验方法已有自研参数但专利线索存在缺口（如 first_public/定量范围），建议补齐",
-                "action": "open_methods",
-            })
-        if open_blockers > 0:
-            next_steps.append({
-                "kind": "blocker",
-                "priority": "high",
-                "text": f"当前有 {open_blockers} 条未闭环研究卡点，建议优先排查并闭环",
-                "action": "open_blockers",
-            })
-        if not (t_view.get("docs") or {}).get("plan"):
-            next_steps.append({
-                "kind": "doc",
-                "priority": "low",
-                "text": "尚未创建研究计划（PLAN.md），建议编写并核验落盘",
-                "action": "open_plan",
-            })
-
-        return self._json(200, {
-            "ok": True,
-            "slug": slug,
-            "no_topic": False,
-            "topic": {
-                "slug": slug,
-                "title": t_view.get("title") or slug,
-                "question": t_view.get("question") or "",
-                "stage": t_view.get("stage") or "ideate",
-                "next_step": t_view.get("next_step") or "",
-                "docs": t_view.get("docs") or {},
-                "doc_index": t_view.get("doc_index") or [],
-                "library_count": len(t_view.get("library") or []),
-                "open_blockers": open_blockers,
-                "blockers_total": int(t_view.get("blockers_total") or 0),
-            },
-            "outline": {
-                "exists": ol is not None,
-                "title": (ol or {}).get("title", ""),
-                "sections": len((ol or {}).get("sections") or []),
-                "experiments": len((ol or {}).get("experiments") or []),
-                "ok": bool(ol_rep.get("ok")) if ol is not None else False,
-                "starved_count": len(ol_rep.get("starved") or []),
-                "starved": ol_rep.get("starved") or [],
-                "orphan_experiments": ol_rep.get("orphan_experiments") or [],
-                "unverified": ol_rep.get("unverified") or [],
-                "reconcile": ol_rep,
-            },
-            "lab": {
-                "overall_progress_pct": lab_prog.get("overall_progress_pct", 0),
-                "counts": lab_counts,
-                "overdue": n_overdue,
-                "today": n_today,
-                "strains": len(lab_st.get("strains") or {}),
-                "batches": len(lab_st.get("batches") or {}),
-                "measures": len(lab_st.get("measures") or []),
-                "observes": len(lab_st.get("observes") or []),
-                "n_events": int(lab_st.get("n_events") or 0),
-            },
-            "methods": {
-                "count": len(m_st.get("methods") or {}),
-                "n_retracted": int(m_st.get("n_retracted") or 0),
-                "ids": sorted((m_st.get("methods") or {}).keys()),
-                "patent_views": p_views,
-                "worth_asking": sum(1 for pv in p_views if pv.get("verdict") == "worth_asking"),
-                "check_first": sum(1 for pv in p_views if pv.get("verdict") == "check_first"),
-                "published": sum(1 for pv in p_views if pv.get("verdict") == "published"),
-            },
-            "advisor": {
-                "count": len(adv_list),
-                "advisors": adv_list,
-            },
-            "next_steps": next_steps,
-        })
+        if action not in ("sync_evidence", "apply_findings"):
+            return self._json(400, {"ok": False, "error": f"未知的 ecosystem action：{action}"})
+        why = self.mgr.busy()
+        if why:
+            self.close_connection = True
+            return self._json(409, {"ok": False, "error": "任务正在运行，结束后再写入课题生态。"})
+        slug = self._resolve_topic_for_write(body, topic_store)
+        if slug is None:
+            return
+        try:
+            if action == "sync_evidence":
+                res = eco_store.sync_lab_to_evidence(slug)
+            else:
+                res = eco_store.apply_mentor_findings(
+                    slug,
+                    findings=body.get("findings") if isinstance(body.get("findings"), list) else None,
+                    review_text=str(body.get("review_text") or ""),
+                    create_blockers=bool(body.get("create_blockers", True)),
+                    create_todos=bool(body.get("create_todos", True)),
+                )
+            return self._json(200 if res.get("ok") else 500, res)
+        except (ValueError, KeyError) as e:
+            return self._json(400, {"ok": False, "error": str(e)})
+        except OSError as e:
+            return self._json(500, {"ok": False, "error": f"生态写盘失败：{e}"})
 
     def _post_advisor(self) -> None:
         why = self.mgr.busy()

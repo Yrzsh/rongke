@@ -41,7 +41,7 @@ from rongke import license as L                       # noqa: E402
 
 __all__ = [
     "PLANS", "CHANNELS", "FORBIDDEN_FIELDS",
-    "plan_meta", "build_payload", "renew_payload",
+    "plan_meta", "build_payload", "renew_payload", "upgrade_payload",
     "new_order_id", "append_order", "append_payment", "read_jsonl",
     "append_jsonl", "issue_once", "reconcile",
 ]
@@ -214,6 +214,55 @@ def renew_payload(old: dict, *, order_id: str, duration_days: int = 365,
     return p
 
 
+def upgrade_payload(old: dict, *, new_plan_id: str, order_id: str,
+                    duration_days: int | None = None,
+                    channel: str = "renewal", issued: float | None = None,
+                    carry_remaining: bool = False) -> dict:
+    """档位升级/换档：从旧码继承客户与机器码，按目标档位立即生效或累加剩余天数。"""
+    src = dict(old or {})
+    old_exp = float(src.get("expires") or 0)
+    now = float(time.time() if issued is None else issued)
+    if old_exp > 0 and old_exp <= now:
+        raise ValueError("旧码已过期：请重新下单，不走档位升级")
+    pid = str(new_plan_id or "").strip().lower()
+    meta = plan_meta(pid)
+    machine = L.normalize_mid(src.get("mid") or "")
+    if not L.valid_mid(machine):
+        raise ValueError("旧码的机器码不对，升级拒绝")
+    oid = str(order_id or "").strip()
+    if not oid:
+        raise ValueError("升级也需要新 order_id（幂等键）")
+    ch = str(channel or "renewal").strip()
+    if ch not in CHANNELS:
+        raise ValueError(f"渠道不对：{ch!r}")
+    days = int(meta["days"] if duration_days is None else duration_days)
+    if days < 0:
+        raise ValueError(f"duration_days 不能为负：{days}")
+    rem_days = max(0, int((old_exp - now) // 86400)) if (carry_remaining and old_exp > now) else 0
+    total_days = 0 if days == 0 else days + rem_days
+    expires = 0.0 if total_days == 0 else now + total_days * 86400
+    p: dict[str, Any] = {
+        "customer": str(src.get("customer") or ""),
+        "plan": meta["label"],
+        "plan_id": pid,
+        "expires": expires,
+        "issued": now,
+        "mid": machine,
+        "starts_at": now,
+        "duration_days": total_days,
+        "seats": meta["seats"],
+        "entitlements": list(meta["entitlements"]),
+        "order_id": oid,
+        "channel": ch,
+    }
+    if src.get("order_id"):
+        p["supersedes_order_id"] = str(src["order_id"])
+    leaked = [k for k in FORBIDDEN_FIELDS if k in p]
+    if leaked:
+        raise ValueError(f"升级凭证里出现了额度/价格字段：{leaked}")
+    return p
+
+
 def new_order_id() -> str:
     return "RK-ORD-" + time.strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:8].upper()
 
@@ -374,6 +423,14 @@ def reconcile(orders_path: str | Path,
     dup_i = _dups(issued_ids)
     dup_p = [t for t in _dups(txn_ids) if t]
 
+    by_plan: dict[str, int] = {}
+    by_channel: dict[str, int] = {}
+    for r in issued:
+        pk = str(r.get("plan_id") or r.get("plan") or "unknown")
+        ck = str(r.get("channel") or "unknown")
+        by_plan[pk] = by_plan.get(pk, 0) + 1
+        by_channel[ck] = by_channel.get(ck, 0) + 1
+
     report = {
         "orders": len(order_rows), "payments": len(pay_rows),
         "issued": len(issued),
@@ -386,6 +443,8 @@ def reconcile(orders_path: str | Path,
         "duplicate_payments": dup_p,
         "bad_order_lines": bad_o,
         "bad_issued_lines": bad_i,
+        "by_plan": by_plan,
+        "by_channel": by_channel,
     }
     report["clean"] = not (unissued or payment_without_order or orphan
                            or dup_o or dup_i or dup_p or bad_o or bad_i)

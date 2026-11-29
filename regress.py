@@ -83,6 +83,7 @@ def T(tid: str, cmd: list[str], counted: bool = True,
 TESTS: list[dict] = [
     T("writing_gate", ["writing_gate_test.py"]),
     T("writing_lint", ["writing_lint_test.py"]),
+    T("writing-workflow-e2e", ["writing_workflow_e2e_test.py"], zero_dep=False),
     # 文献够用性判定 + 取全文能力 + 综述流程的接缝（2026-10-22 新增）。
     # 为什么它必须常跑：这一套守的是**用户流程的第一条**
     # ——「先判库够不够，不够才去检索入库」。零依赖纯标准库，
@@ -263,6 +264,9 @@ TESTS: list[dict] = [
     # aideck 是项目根下的**独立包**（不进 rongke/），判据走包内 selftest 的
     # 包装脚本；canvas-desk 量的是「主循环里的 AI 真够得着这个工具」。
     T("aideck",       ["aideck_test.py"], zero_dep=False),
+    T("aidiagram",    ["aidiagram_test.py"]),
+    T("aitypeset",    ["aitypeset_test.py"]),
+    T("aiwriter",     ["aiwriter_test.py"]),
     T("canvas-desk",  ["canvas_desk_test.py"], zero_dep=False),
     # 2026-11-11 格式排版台 + 论文生态总线：AI 声明 blocks，版式由 STYLES 单源算；
     # HTML/docx/tex 三条路逐块读回；论文台只读汇总写/画/排/讲/投的交付态。
@@ -572,6 +576,7 @@ TESTS: list[dict] = [
     T("topic-workflow", ["topic_workflow_test.py"]),
     T("mentor-workspace", ["mentor_workspace_test.py"]),
     T("subagent", ["subagent_test.py"]),
+    T("ecosystem-sim", ["ecosystem_sim_test.py"]),
 ]
 
 UI_SHOT = T("ui_shot", ["ui_shot.py"], counted=False, zero_dep=False,

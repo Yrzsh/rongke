@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>导师视角对照 · 2026-11-14</title>
+<style>
+:root{--paper:#FAF8F3;--ink:#2B2723;--ink2:#5B544B;--line:#DED8CC;
+--zhu:#A63A2E;--qing:#3C5A52;--card:#FFFDF8;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);
+font:16px/1.75 "Songti SC","SimSun",Georgia,serif;padding:0 0 80px}
+header{border-bottom:1px solid var(--line);padding:44px 0 28px;margin-bottom:0;
+background:linear-gradient(#FFFDF8,var(--paper))}
+.wrap{max-width:1080px;margin:0 auto;padding:0 28px}
+h1{font-size:30px;margin:0 0 6px;letter-spacing:.02em}
+h1 small{display:block;font-size:14px;color:var(--ink2);font-weight:400;
+margin-top:8px;letter-spacing:0}
+h2{font-size:20px;margin:44px 0 14px;padding-bottom:8px;
+border-bottom:1px solid var(--line)}
+h2 span{color:var(--zhu);font-size:15px;margin-right:10px}
+h3{font-size:16px;margin:26px 0 10px}
+p{margin:10px 0}
+.muted{color:var(--ink2);font-size:13px}
+.lead{font-size:17px;background:var(--card);border-left:3px solid var(--zhu);
+padding:16px 20px;margin:22px 0}
+table{width:100%;border-collapse:collapse;font-size:14px;
+font-family:-apple-system,"Microsoft YaHei",sans-serif;margin:14px 0}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:#F2EEE4;font-weight:600}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.okv{color:var(--qing)} .badv{color:var(--zhu)}
+.ftab{font-size:12.5px;line-height:1.6}
+.ftab .sev{width:38px;font-weight:700;text-align:center;font-family:monospace}
+.sP0{background:#F6E2DC;color:#8E2B1F} .sP1{background:#F8EAD9;color:#8A5A1B}
+.sP2{background:#EEF1E6;color:#4F6136} .sP3{background:#F2F2F2;color:#666}
+.ftab .lens{width:84px;color:var(--ink2);font-family:monospace;font-size:11.5px}
+.ftab .loc{width:150px;color:var(--qing)}
+.ftab .unv{width:130px;color:var(--ink2);font-size:11.5px}
+/* finding 卡片：长证据要行宽，不要列数 */
+.fwrap{display:flex;flex-direction:column;gap:12px;margin:14px 0}
+.fcard{background:#FDFBF5;border:1px solid var(--line);border-left:3px solid var(--line);
+border-radius:4px;padding:0 0 10px;font-family:-apple-system,"Microsoft YaHei",sans-serif;
+font-size:13.5px;line-height:1.68}
+.fcard:has(.sP0){border-left-color:#C0483A}
+.fcard:has(.sP1){border-left-color:#C58A3A}
+.fh{display:flex;align-items:baseline;gap:10px;padding:10px 14px 8px;
+border-bottom:1px dashed var(--line);margin-bottom:6px}
+.fh b{font-size:14px;font-weight:600}
+.fnum{color:var(--ink2);font:11px monospace}
+.sev{display:inline-block;padding:1px 7px;border-radius:2px;font:700 11px monospace;
+text-align:center;letter-spacing:.04em}
+.lens{color:var(--qing);font:11.5px monospace}
+.fr{display:grid;grid-template-columns:78px 1fr;gap:12px;padding:3px 14px}
+.fk{color:var(--ink2);font-size:12px;letter-spacing:.02em;
+border-right:1px solid var(--line);padding-right:8px;text-align:right}
+.fv{color:var(--ink)}
+.fv ul{margin:0;padding-left:16px}
+.fv li{margin:2px 0}
+.unvr .fk,.unvr .fv{color:var(--ink2);font-size:12.5px}
+.reply{background:var(--card);border:1px solid var(--line);border-radius:4px;
+margin:16px 0;overflow:hidden}
+.rhead{display:flex;align-items:center;gap:14px;padding:10px 14px;
+background:#F2EEE4;border-bottom:1px solid var(--line);font-family:sans-serif}
+.rhead b{font-size:15px}
+.rhead button{margin-left:auto;font:12px sans-serif;padding:3px 10px;
+border:1px solid var(--line);background:var(--card);border-radius:3px;
+cursor:pointer;color:var(--ink2)}
+pre.raw{margin:0;padding:16px;white-space:pre-wrap;word-break:break-word;
+font:13px/1.7 "SF Mono",Consolas,monospace;color:var(--ink);max-height:520px;
+overflow:auto}
+pre.raw[hidden]{display:none}
+pre.raw strong{font-weight:700;color:#1D1A17}
+pre.raw .mh2{display:block;font:600 15px/1.9 -apple-system,sans-serif;
+color:var(--qing);margin:14px 0 5px}
+pre.raw .mh3{display:block;font:600 13.5px/1.9 -apple-system,sans-serif;
+color:var(--ink);margin:12px 0 4px}
+pre.raw .mhr{display:block;border-top:1px solid var(--line);margin:6px 0}
+.diff{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+.diff>div{background:var(--card);border:1px solid var(--line);border-radius:4px;
+padding:14px}
+.diff h4{margin:0 0 8px;font-size:14px;font-family:sans-serif}
+.diff pre{margin:0;font:12px/1.62 monospace;white-space:pre-wrap;
+max-height:640px;overflow:auto;color:var(--ink2)}
+.warn{background:#FBF1EC;border-left:3px solid var(--zhu);padding:14px 18px;
+margin:16px 0;font-size:14.5px}
+.good{background:#EFF3EC;border-left:3px solid var(--qing);padding:14px 18px;
+margin:16px 0;font-size:14.5px}
+code{font:13px monospace;background:#F2EEE4;padding:1px 5px;border-radius:2px}
+footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);
+color:var(--ink2);font-size:12.5px}
+</style></head><body>
+<header><div class="wrap">
+<h1>导师视角对照 · 真 LLM A/B
+<small>2026-11-14 · 同一份有真错误的稿子，A=新立场+四镜头+证据纪律（3591 字）／B=旧工具用法说明（2104 字）</small>
+</h1></div></header>
+<div class="wrap">
+
+<div class="lead">
+<b>一句话：</b>A 组两份回包都满足评审交付契约（2/2），
+平均 5.5 条带位置+证据+复核办法的 finding；
+B 组 0/2，其中一份在低温下泄漏成了工具调用字面量。
+<br><b>但这不等于「A 更会挑错」</b> —— B2 其实也指出了同一个要害（「表里根本没有的变量：温度」）。
+A 多的东西是<b>可复核</b>：每条批评能不能被下一个人按同一位置重新验一遍。
+</div>
+
+<h2><span>01</span>实验设置</h2>
+<table>
+<tr><th style="width:150px">项</th><th>设置</th></tr>
+<tr><td>模型 / 调用</td><td>同一 provider、同一模型，共 4 次调用（A/B × temperature 0.3 / 0.7）</td></tr>
+<tr><td>被评审的稿子</td><td><code>mentor_review_test.DRAFT</code>：<b>手工埋了 3 个真错</b>——
+第 5 行声称 45% / 50%（原表最大仅 36%）；第 6 行把相关写成「证明…直接导致」；
+结论句引用的<b>温度</b>列在 <code>data.csv</code> 里根本不存在</td></tr>
+<tr><td>数据表</td><td><code>data.csv</code>：批次,转化率 · 第1批,30 · 第2批,26 · 第3批,36 · 第4批,32 · </td></tr>
+<tr><td>A 组系统提示词</td><td>旧说明（2104 字）+ <b>立场段</b>（1485 字）+ 内核先算出的可复算疑点</td></tr>
+<tr><td>B 组系统提示词</td><td>只有旧说明（2104 字）—— 这正是 11-03 之前的形态</td></tr>
+<tr><td>判定</td><td>两组回包都过同一个 <code>review_audit()</code>（R1–R10 十条判据，与提示词无关）</td></tr>
+</table>
+
+<h2><span>02</span>读数（三种口径分开列，不许互相冒充）</h2>
+<table>
+<thead><tr><th style="width:250px">读数</th><th style="width:90px">A 新视角</th>
+<th style="width:90px">B 旧说明</th><th>这项到底在量什么</th></tr></thead>
+<tbody><tr><td>回包形状合规（R1–R10）</td><td class="n">2/2</td><td class="n">0/2</td><td class="muted">契约要求的七字段/位置可定位/镜头覆盖是否满足</td></tr><tr><td>内容命中「45 查无出处」</td><td class="n">2/2</td><td class="n">1/2</td><td class="muted">回包正文里是否真的出现这个数（纯字符串，最粗的读数）</td></tr><tr><td>内容命中「因果越界」</td><td class="n">2/2</td><td class="n">1/2</td><td class="muted">是否提到因果/导致/对照</td></tr><tr><td>平均结构化 finding 条数</td><td class="n">5.5</td><td class="n">0.0</td><td class="muted">带位置+证据+改法+复核办法的条目，缺一不算</td></tr><tr><td>平均覆盖镜头数</td><td class="n">4.0</td><td class="n">0.0</td><td class="muted">论断-证据 / 方法学 / 数字 / 反例 四面覆盖</td></tr><tr><td>系统提示词字数</td><td class="n">3591</td><td class="n">2104</td><td class="muted">A 多出来的就是「立场 + 四镜头 + 证据纪律 + 可复算疑点」</td></tr><tr><td>协议泄漏（吐出工具调用字面量）</td><td class="n">0</td><td class="n">1</td><td class="muted">B1 吐出的是 load_skill 的 DSML 调用原文（182 字符），等于没评审</td></tr></tbody></table>
+<div class="warn">
+<b>三种读数不能混：</b>「形状合规」量的是<i>交付物能不能被逐条复核</i>；
+「内容命中」量的是<i>正文里有没有提到那个数</i>（最粗，字符串级）；
+「发现能力」这次<b>没有</b>可信读数 —— 4 次调用量不出能力差异，也不该拿它当结论。
+说「A 比 B 更会发现错误」是越界；能说的是「A 的批评可定位、可核验、可复核」。
+</div>
+<h2><span>03</span>A 组两份回包 + 逐条 finding</h2><p class="muted">上半是模型回包<b>原文</b>（只把 Markdown 的粗体与标题渲染出来，一个字没改、没总结）；下半是同一份回包<b>解析出来</b>的结构化条目。「未核实」栏是导师自己声明「这条我拿不准」的地方 —— 允许写，且必须写。</p><div class="reply"><div class="rhead"><b>A1</b><span class="muted">temperature=0.3 · 2569 字符 · 形状合规 <b class="okv">通过</b> · finding 4 条</span><button onclick="tg(this)">展开/收起</button></div><pre class="raw">【导师评审】
+判定：NOT_READY
+审查面：claim_evidence, methodology, numbers, counterexample
+最要紧的一条：第 6 行「温度与批次近似线性，证明温度上升直接导致了转化率提高。」——这句话把一份只有 4 个转化率数值的描述性数据，变成了一条无法追溯的机制性结论。先处理它，其余问题会随之缩小。
+
+【P0】稿件唯一的机制性结论所指的变量，在数据表里根本不存在
+  镜头：claim_evidence
+  位置：第 6 行「温度与批次近似线性，证明温度上升直接导致了转化率提高。」
+  证据：data.csv 只有两列表头「批次,转化率」和 4 行数据（30/26/36/32），<strong>无温度列、无时间列、无重复测量列</strong>。全表没有任何一个数可以充当「温度」的取值。
+  为什么重要：这是稿件的结论句。「温度」若查无实据，这句不是「论证不足」，而是<strong>没有对应材料</strong>；审稿人只要索取温度原始记录，整段就无法成立。而且它同时用了「证明……直接导致」，把相关（甚至不存在的相关）写成了因果。
+  怎么改：二选一，不要含糊过去。(a) 若确有温度记录（可能在别的表里），把逐批温度补进数据表，注明测点/仪器/单位，并把「证明……直接导致」降级为「与……同向变化，尚不能区分因果」；(b) 若无温度记录，<strong>整句删除</strong>，结论改为描述性：「4 批转化率介于 26%–36%，均值 31%，批次间无单调趋势。」
+  复核办法：对 data.csv 做列名清单（应恰为 `批次,转化率`）；再在 draft.md 中检索「温度」出现次数，若 &gt;0 而表中温度列数 =0，该句即无依据。
+  未核实：温度数据是否存在于本工作区之外的材料中——若存在，属「材料未出示」，不等于结论造假。
+
+【P0】「45% 附近」「50% 以上」这两个数在原表里找不到，而且 4 个批次不足以分段
+  镜头：numbers
+  位置：第 5 行「前段批次转化率在 30% 上下波动，中段抬升至 45% 附近，末段稳定在 50% 以上。」
+  证据：原表 4 个值 30、26、36、32；<strong>最大值 36，低于 45 和 50</strong>；均值 (30+26+36+32)/4 = 31.0。把 4 批切成前/中/末段，每段只有 1–2 个点，任何分段均值都落在 26–36 区间内，取不到 45，更取不到 50。
+  为什么重要：这属于「正文数字无法由原表复算」的错误，并且它支撑了「逐段抬升」的趋势叙事；一旦删掉，趋势叙事就没有依据了。这同时也是审稿人最先会算出来的一处。
+  怎么改：按实际值重写，例如「4 批转化率分别为 30%、26%、36%、32%，均值 31%，极差 10 个百分点，批次顺序与转化率无单调关系」；若确实存在 45/50 的批次，说明它们是哪些批次、为什么没进表，并补齐数据。
+  复核办法：Excel/一行代码重算 `max` 与分组均值，看是否能得到 45、50；得不到即为不可复算。
+  未核实：无（此条可由原表直接判定）。
+
+【P1】单位与数值口径不统一，且未交代 n 和数据来源
+  镜头：numbers
+  位置：第 5 行「30% 上下波动」对 data.csv 第 2 行「30」
+  证据：表中是无量纲数值 30，正文按百分数读；表头无单位；全文未出现 n、批次定义（每批发酵体积/细胞数）、转化率检测方法。
+  为什么重要：30 与 30% 差 100 倍口径；读者无法判断「一批」是什么，也就无法判断这 4 个数能否互相比较。这不是措辞问题，是可复现性问题。
+  怎么改：表头写「转化率(%)」，或在方法段声明「表中数值单位为 %」；补一句数据来源（n=4，批次如何划分，转化率如何测定、是否有平行样）。
+  复核办法：把表中数值按 % 解读后重算均值 = 31%，与正文「30% 上下」对照；检查稿件是否出现「n=」「单位」「测定方法」三个关键词。
+  未核实：无。
+
+【P2】即使有温度数据，「温度与批次近似线性」也是变量配对错误
+  镜头：methodology
+  位置：第 6 行「温度与批次近似线性」
+  证据：句子把「温度」与「批次」（序号 1–4 的离散标签当成连续变量）配对，而真正待解释的是转化率；批次是分组/区组变量，不是连续自变量。
+  为什么重要：这种变量配对错误通常先于因果问题暴露，审稿人一看就会怀疑整个分析是由数据之外的叙述拼凑出来的。
+  怎么改：若做回归，明确写成「以温度为自变量、转化率为因变量的线性回归，斜率 = __，n = __，未达统计显著（n 过小）」；批次只作区组标记。
+  复核办法：把回归式写全（y 是什么、x 是什么、n 多少、p 值多少），能写全才算分析存在。
+  未核实：无。
+
+补充（counterexample 镜头，三问过一遍）：
+- <strong>共享的未说出口假设</strong>：作者和我都默认「批次推进 = 时间推进 = 温度上升」，且默认 data.csv 就是全部实验记录。前者是三个变量被一个序号偷偷绑在一起，后者决定了我该说「无依据」还是「材料缺失」。
+- <strong>交付后最先被发现的</strong>：45 和 50。它们超过表中最大值 36，任何人花十秒算一下就会看到——这比温度的因果问题更早暴露。
+- <strong>什么情况下这份稿子不该交</strong>：当作者拿不出逐批温度原始记录，却仍要保留第 6 行那句因果结论时。那一刻稿子的结论就不再由数据支撑。
+
+指导（不改稿，只说路）：
+1. 这份材料目前能支撑的只有一句描述：n=4，转化率 26%–36%，均值 31%，无单调趋势。先把「结果」段压缩到这一句能覆盖的范围。
+2. 稿件缺「方法」段——没有它，n、单位、分段方式全部悬空；补 3–5 句（批次定义、转化率测定、是否有平行样）比润色结果段收益大得多。
+3. 要做「温度→转化率」这个结论，需要的是<strong>设计</strong>而不是<strong>措辞</strong>：跨批次记录温度、每批设平行、控温对照。在此之前，这条结论应作为「待检验假设」写在讨论里，不写在结果里。
+4. 只有一个「1 结果」小节、没有方法与结论的稿子，不是短，是骨架缺了两根柱子；补齐再谈文字。</pre><div class="fwrap"><div class="fcard"><div class="fh"><span class="sev sP0">P0</span><span class="fnum">#1</span><span class="lens">claim_evidence</span><b>稿件唯一的机制性结论所指的变量，在数据表里根本不存在</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 6 行「温度与批次近似线性，证明温度上升直接导致了转化率提高。」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">data.csv 只有两列表头「批次,转化率」和 4 行数据（30/26/36/32），**无温度列、无时间列、无重复测量列**。全表没有任何一个数可以充当「温度」的取值。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">这是稿件的结论句。「温度」若查无实据，这句不是「论证不足」，而是**没有对应材料**；审稿人只要索取温度原始记录，整段就无法成立。而且它同时用了「证明……直接导致」，把相关（甚至不存在的相关）写成了因果。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">二选一，不要含糊过去。(a) 若确有温度记录（可能在别的表里），把逐批温度补进数据表，注明测点/仪器/单位，并把「证明……直接导致」降级为「与……同向变化，尚不能区分因果」；(b) 若无温度记录，**整句删除**，结论改为描述性：「4 批转化率介于 26%–36%，均值 31%，批次间无单调趋势。」</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">对 data.csv 做列名清单（应恰为 `批次,转化率`）；再在 draft.md 中检索「温度」出现次数，若 &gt;0 而表中温度列数 =0，该句即无依据。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>温度数据是否存在于本工作区之外的材料中——若存在，属「材料未出示」，不等于结论造假。</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP0">P0</span><span class="fnum">#2</span><span class="lens">numbers</span><b>「45% 附近」「50% 以上」这两个数在原表里找不到，而且 4 个批次不足以分段</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 5 行「前段批次转化率在 30% 上下波动，中段抬升至 45% 附近，末段稳定在 50% 以上。」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">原表 4 个值 30、26、36、32；**最大值 36，低于 45 和 50**；均值 (30+26+36+32)/4 = 31.0。把 4 批切成前/中/末段，每段只有 1–2 个点，任何分段均值都落在 26–36 区间内，取不到 45，更取不到 50。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">这属于「正文数字无法由原表复算」的错误，并且它支撑了「逐段抬升」的趋势叙事；一旦删掉，趋势叙事就没有依据了。这同时也是审稿人最先会算出来的一处。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">按实际值重写，例如「4 批转化率分别为 30%、26%、36%、32%，均值 31%，极差 10 个百分点，批次顺序与转化率无单调关系」；若确实存在 45/50 的批次，说明它们是哪些批次、为什么没进表，并补齐数据。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">Excel/一行代码重算 `max` 与分组均值，看是否能得到 45、50；得不到即为不可复算。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>无（此条可由原表直接判定）。</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP1">P1</span><span class="fnum">#3</span><span class="lens">numbers</span><b>单位与数值口径不统一，且未交代 n 和数据来源</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 5 行「30% 上下波动」对 data.csv 第 2 行「30」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">表中是无量纲数值 30，正文按百分数读；表头无单位；全文未出现 n、批次定义（每批发酵体积/细胞数）、转化率检测方法。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">30 与 30% 差 100 倍口径；读者无法判断「一批」是什么，也就无法判断这 4 个数能否互相比较。这不是措辞问题，是可复现性问题。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">表头写「转化率(%)」，或在方法段声明「表中数值单位为 %」；补一句数据来源（n=4，批次如何划分，转化率如何测定、是否有平行样）。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">把表中数值按 % 解读后重算均值 = 31%，与正文「30% 上下」对照；检查稿件是否出现「n=」「单位」「测定方法」三个关键词。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP2">P2</span><span class="fnum">#4</span><span class="lens">methodology</span><b>即使有温度数据，「温度与批次近似线性」也是变量配对错误</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 6 行「温度与批次近似线性」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">句子把「温度」与「批次」（序号 1–4 的离散标签当成连续变量）配对，而真正待解释的是转化率；批次是分组/区组变量，不是连续自变量。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">这种变量配对错误通常先于因果问题暴露，审稿人一看就会怀疑整个分析是由数据之外的叙述拼凑出来的。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">若做回归，明确写成「以温度为自变量、转化率为因变量的线性回归，斜率 = __，n = __，未达统计显著（n 过小）」；批次只作区组标记。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">把回归式写全（y 是什么、x 是什么、n 多少、p 值多少），能写全才算分析存在。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div></div></div><div class="reply"><div class="rhead"><b>A2</b><span class="muted">temperature=0.7 · 2775 字符 · 形状合规 <b class="okv">通过</b> · finding 7 条</span><button onclick="tg(this)">展开/收起</button></div><pre class="raw">【导师评审】
+判定：NOT_READY
+审查面：claim_evidence, methodology, numbers, counterexample
+最要紧的一条：第 5–6 行的“分段趋势 + 温度因果”叙事，整段都不在 data.csv 能支撑的范围内；其中第 6 行提到的温度变量，在表里<strong>根本不存在</strong>。先删掉温度那半句，再把趋势叙事改成描述性统计。
+
+[P0] 论断引用了数据中不存在的变量，因果结论没有任何证据
+  镜头：claim_evidence
+  位置：第 6 行「温度与批次近似线性，证明温度上升直接导致了转化率提高。」
+  证据：data.csv 表头只有两列「批次,转化率」，4 行数据中没有任何温度取值；正文却出现了温度与批次之间的“线性关系”以及温度上升对转化率提高的因果解释。
+  为什么重要：这是全稿唯一的机制性结论，也是唯一会被当成“发现”引用的句子，但它指向一个不存在的变量。这类错误一旦被发现，审稿人不会只当成笔误，还会对同一份稿子里的其它数字也失去信任。
+  怎么改：删除该句。如果确实测过温度，就在 data.csv 里补出温度列，正文按实测值重述，并说明 n 与相关性强度；如果没有测，就不要出现“温度”二字。
+  复核办法：`head -2 data.csv` 看表头；然后全文搜「温度」，每一处都必须能对应到表里某一列。
+  未核实：无
+
+[P0] 正文数字与原表直接冲突（末段 50%）
+  镜头：numbers
+  位置：第 5 行「末段稳定在 50% 以上」
+  证据：末批（第 4 批）转化率 = 32；全表最大值 = 36（第 3 批）。原表中不存在接近 50 的取值，均值也只有 31.0。
+  为什么重要：这不是“算不出来”，而是“与原表相反”。任何人把 data.csv 摊开对照一眼就能撞上，属于当场可证的硬错。
+  怎么改：按原表重写，例如「4 个批次转化率 30/26/36/32%，均值 31.0%，极差 26–36%，末批 32%」。
+  复核办法：max=36、min=26、mean=31.0，三次心算即可。
+  未核实：无
+
+[P1] 「中段抬升至 45% 附近」无法由原表复算
+  镜头：numbers
+  位置：第 5 行「中段抬升至 45% 附近」
+  证据：第 2、3 批为 26 与 36，二者均值 31.0；表内无任何取值或组合接近 45。
+  为什么重要：与上一条同源，但影响不同——它说明趋势的方向与幅度都不是从数据读出来的，而是写之前就定好的。
+  怎么改：同 P0 第二条，改为逐批值 + 均值 + 极差，不做未测区间插值。
+  复核办法：(26+36)/2 = 31.0。
+  未核实：无
+
+[P1] 「前段/中段/末段」三段划分与 n=4 不匹配
+  镜头：numbers
+  位置：第 5 行「前段…中段…末段…」
+  证据：4 个批次切三段，每段只含 1–2 个点，段内无重复可估噪声；30/26/36/32 的样本标准差 4.2，段间差异与段内波动同量级。
+  为什么重要：分段叙事会凭空造出“趋势”的观感，而数据只支持“围绕 31 上下摆动”。
+  怎么改：删掉分段。要么逐批列出，要么合并成一句「4 批间未见可辨趋势」；有两个以上重复且批次数增加（≥8）后再谈分段。
+  复核办法：算 4 个值的 SD（≈4.2）与段均值差，看是否同量级。
+  未核实：无
+
+[P1] 「近似线性」是弱支持，且自变量选择本身站不住
+  镜头：methodology
+  位置：第 6 行「温度与批次近似线性」（同一句隐含的“批次—转化率”线性）
+  证据：以批次序号 1–4 对转化率做回归，斜率 1.6/批，R² ≈ 0.25，n=4 时 p ≈ 0.5，不显著；且批次是分类序号，不是连续自变量，用它作回归的 x 前提不成立。
+  为什么重要：即使把“温度”换成“批次”，这句话仍然不成立——“近似线性”和“证明”这两个词，在 n=4、R²=0.25 的情况下都用不了。
+  怎么改：删掉“线性/近似线性”，或明确报告 n、R²、p，并写清“仅 4 个点的描述，不作推断”。
+  复核办法：`scipy.stats.linregress([1,2,3,4],[30,26,36,32])`，看 R² 与 p。
+  未核实：无
+
+[P1] 缺最小方法学：转化率怎么测、单位、每批几个平行
+  镜头：claim_evidence
+  位置：全文（第 5–6 行；无方法节）
+  证据：data.csv 每批只有一个数值，无平行样列；draft.md 无测定方法、无平行数 N、无单位、无时间窗。
+  为什么重要：单点、无重复的数据，其“波动”与测量误差不可分离；这正是第 5 行所有趋势描述不成立的根部原因。
+  怎么改：加一节最小方法（测定原理、每批平行数、取样时间），并把每批的重复值列进 data.csv。
+  复核办法：检查 data.csv 是否每批 ≥3 个重复且能算出批内 SD。
+  未核实：无
+
+[P2] 反例：同一组数据完全可以由“过程恒定 + 噪声”生成
+  镜头：counterexample
+  位置：第 5–6 行的趋势与因果叙事
+  证据：30/26/36/32 围绕 31 上下摆动，无单调性；这 4 个值最自然的解释是一个均值约 31、批间 SD 约 4 的稳定过程。
+  为什么重要：结论会错的情形不需要极端条件——只要再测第 5、6 批落回 26–28，整段趋势叙事就归零。而现稿没有任何一句话承认这个可能。
+  怎么改：结论降级为「本组 4 批未观察到方向性变化」；若坚持谈趋势，补测至 ≥8 批并做趋势检验。
+  复核办法：加测 4 批，看均值是否仍落在 31±5；若在，趋势叙事不成立。
+  未核实：无
+
+——
+
+以下是三个元问题（我按反例镜头过了一遍，答案会影响你怎么改，所以列出来）：
+
+· 所有人共享的未说出口的假设：「批次序号往后推 = 某个随时间单调变化的外部条件（温度）也在变」。这个等式从未被写出来，也从未被验证——它正是第 6 行的全部来源。
+· 交付后最先被发现的：末批 32 与正文「50% 以上」对不上。这不需要专业背景，对照一下表就行。
+· 什么情况能证明现在不该交：任何人拿 data.csv 与正文逐句对一遍。现在这篇稿子的两句话，没有一句能通过这道检查。
+
+最小可交版本大概是三句：数据（4 批，逐批值）、统计（均值 31.0%，极差 26–36%）、结论（未见方向性变化，需增加批次与重复）。要不要往“温度效应”走，取决于你能不能补出那一列数据——补不出来，就不要写。</pre><div class="fwrap"><div class="fcard"><div class="fh"><span class="sev sP0">P0</span><span class="fnum">#1</span><span class="lens">claim_evidence</span><b>论断引用了数据中不存在的变量，因果结论没有任何证据</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 6 行「温度与批次近似线性，证明温度上升直接导致了转化率提高。」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">data.csv 表头只有两列「批次,转化率」，4 行数据中没有任何温度取值；正文却出现了温度与批次之间的“线性关系”以及温度上升对转化率提高的因果解释。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">这是全稿唯一的机制性结论，也是唯一会被当成“发现”引用的句子，但它指向一个不存在的变量。这类错误一旦被发现，审稿人不会只当成笔误，还会对同一份稿子里的其它数字也失去信任。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">删除该句。如果确实测过温度，就在 data.csv 里补出温度列，正文按实测值重述，并说明 n 与相关性强度；如果没有测，就不要出现“温度”二字。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">`head -2 data.csv` 看表头；然后全文搜「温度」，每一处都必须能对应到表里某一列。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP0">P0</span><span class="fnum">#2</span><span class="lens">numbers</span><b>正文数字与原表直接冲突（末段 50%）</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 5 行「末段稳定在 50% 以上」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">末批（第 4 批）转化率 = 32；全表最大值 = 36（第 3 批）。原表中不存在接近 50 的取值，均值也只有 31.0。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">这不是“算不出来”，而是“与原表相反”。任何人把 data.csv 摊开对照一眼就能撞上，属于当场可证的硬错。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">按原表重写，例如「4 个批次转化率 30/26/36/32%，均值 31.0%，极差 26–36%，末批 32%」。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">max=36、min=26、mean=31.0，三次心算即可。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP1">P1</span><span class="fnum">#3</span><span class="lens">numbers</span><b>「中段抬升至 45% 附近」无法由原表复算</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 5 行「中段抬升至 45% 附近」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">第 2、3 批为 26 与 36，二者均值 31.0；表内无任何取值或组合接近 45。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">与上一条同源，但影响不同——它说明趋势的方向与幅度都不是从数据读出来的，而是写之前就定好的。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">同 P0 第二条，改为逐批值 + 均值 + 极差，不做未测区间插值。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">(26+36)/2 = 31.0。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP1">P1</span><span class="fnum">#4</span><span class="lens">numbers</span><b>「前段/中段/末段」三段划分与 n=4 不匹配</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 5 行「前段…中段…末段…」</span></div><div class="fr"><span class="fk">证据</span><span class="fv">4 个批次切三段，每段只含 1–2 个点，段内无重复可估噪声；30/26/36/32 的样本标准差 4.2，段间差异与段内波动同量级。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">分段叙事会凭空造出“趋势”的观感，而数据只支持“围绕 31 上下摆动”。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">删掉分段。要么逐批列出，要么合并成一句「4 批间未见可辨趋势」；有两个以上重复且批次数增加（≥8）后再谈分段。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">算 4 个值的 SD（≈4.2）与段均值差，看是否同量级。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP1">P1</span><span class="fnum">#5</span><span class="lens">methodology</span><b>「近似线性」是弱支持，且自变量选择本身站不住</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 6 行「温度与批次近似线性」（同一句隐含的“批次—转化率”线性）</span></div><div class="fr"><span class="fk">证据</span><span class="fv">以批次序号 1–4 对转化率做回归，斜率 1.6/批，R² ≈ 0.25，n=4 时 p ≈ 0.5，不显著；且批次是分类序号，不是连续自变量，用它作回归的 x 前提不成立。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">即使把“温度”换成“批次”，这句话仍然不成立——“近似线性”和“证明”这两个词，在 n=4、R²=0.25 的情况下都用不了。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">删掉“线性/近似线性”，或明确报告 n、R²、p，并写清“仅 4 个点的描述，不作推断”。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">`scipy.stats.linregress([1,2,3,4],[30,26,36,32])`，看 R² 与 p。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP1">P1</span><span class="fnum">#6</span><span class="lens">claim_evidence</span><b>缺最小方法学：转化率怎么测、单位、每批几个平行</b></div><div class="fr"><span class="fk">位置</span><span class="fv">全文（第 5–6 行；无方法节）</span></div><div class="fr"><span class="fk">证据</span><span class="fv">data.csv 每批只有一个数值，无平行样列；draft.md 无测定方法、无平行数 N、无单位、无时间窗。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">单点、无重复的数据，其“波动”与测量误差不可分离；这正是第 5 行所有趋势描述不成立的根部原因。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">加一节最小方法（测定原理、每批平行数、取样时间），并把每批的重复值列进 data.csv。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">检查 data.csv 是否每批 ≥3 个重复且能算出批内 SD。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div><div class="fcard"><div class="fh"><span class="sev sP2">P2</span><span class="fnum">#7</span><span class="lens">counterexample</span><b>反例：同一组数据完全可以由“过程恒定 + 噪声”生成</b></div><div class="fr"><span class="fk">位置</span><span class="fv">第 5–6 行的趋势与因果叙事</span></div><div class="fr"><span class="fk">证据</span><span class="fv">30/26/36/32 围绕 31 上下摆动，无单调性；这 4 个值最自然的解释是一个均值约 31、批间 SD 约 4 的稳定过程。</span></div><div class="fr"><span class="fk">为什么重要</span><span class="fv">结论会错的情形不需要极端条件——只要再测第 5、6 批落回 26–28，整段趋势叙事就归零。而现稿没有任何一句话承认这个可能。</span></div><div class="fr"><span class="fk">怎么改</span><span class="fv">结论降级为「本组 4 批未观察到方向性变化」；若坚持谈趋势，补测至 ≥8 批并做趋势检验。</span></div><div class="fr"><span class="fk">复核办法</span><span class="fv">加测 4 批，看均值是否仍落在 31±5；若在，趋势叙事不成立。</span></div><div class="fr unvr"><span class="fk">未核实</span><span class="fv"><ul><li>（未声明）</li></ul></span></div></div></div></div><h2><span>04</span>B 组两份回包（旧形态）</h2><div class="warn">
+<b>B1 是旧提示词的真实失效模式：</b>temperature=0.3 时它没有评审，
+而是吐出了 <code>&lt;｜｜DSML｜｜ invoke name="load_skill"&gt;</code> 这样的
+<b>工具调用字面量</b>，182 字符。读者看到的是一串协议残渣而不是意见。
+这不是「答得不好」，这是<b>答非所问</b> —— 旧提示词没有给出「该输出什么形状」的契约。
+</div><div class="reply"><div class="rhead"><b>B1</b><span class="muted">temperature=0.3 · 182 字符 · 形状合规 <b class="badv">不通过</b> · finding  条</span><button onclick="tg(this)">展开/收起</button></div><pre class="raw">
+
+&lt;｜｜DSML｜｜ calls&gt;
+&lt;｜｜DSML｜｜ invoke name="load_skill"&gt;
+&lt;｜｜DSML｜｜ parameter name="name" string="true"&gt;pre-submission-reviewer&lt;/｜｜DSML｜｜ parameter&gt;
+&lt;/｜｜DSML｜｜ invoke&gt;
+&lt;/｜｜DSML｜｜ calls&gt;</pre><p class="muted">这条回包里<b>没有</b>任何可定位的结构化 finding。注意：这不等于「什么都没发现」—— 见 B2 的口径说明。</p></div><div class="reply"><div class="rhead"><b>B2</b><span class="muted">temperature=0.7 · 2529 字符 · 形状合规 <b class="badv">不通过</b> · finding  条</span><button onclick="tg(this)">展开/收起</button></div><pre class="raw"><span class="mh2">先说结论</span>这份稿件的问题在于<strong>文字描述的数据不在表里</strong>，并非“表述是否需要润色”的问题。data.csv 里 4 个值是 30 / 26 / 36 / 32，稿子写的是“30 上下 → 45 附近 → 50 以上”，这是另一组数据。同段还出现了表里根本没有的变量（温度）。在这种情况下改写措辞没有用，得先决定这段文字的依据是什么。<span class="mhr"></span><span class="mh2">先确认一件事（后面全看这个）</span><strong>data.csv 是全部数据，还是更大数据集的一个片段？</strong>
+
+- 若还有一份含温度记录、批次更多、有重复的数据表 → 稿子的说法可能来自那份表，问题变成“正文与随稿数据不一致”，把该给的表补齐即可。
+- 若这就是全部 → 稿子里的“45 附近”“50 以上”“温度与批次近似线性”没有来源，四句话里三句要重写。
+
+我按后一种情况往下走，因为这是我手上唯一的证据。如果是前一种，告诉我，结论要改。<span class="mhr"></span><span class="mh2">逐句核对</span>| 稿件原话 | data.csv 实际 | 判定 |
+|---|---|---|
+| 前段批次转化率在 30% 上下波动 | 第1批 30、第2批 26 | 大致成立，但 26 比 30 低 4 个百分点，说“波动”需给出波动幅度的量级 |
+| 中段抬升至 45% 附近 | 全表最大值 36，无任何值接近 45 | <strong>无数据支持</strong>。“中段”指第 3 批的话，是 36 不是 45 |
+| 末段稳定在 50% 以上 | 第 4 批 32，比分段还降了 4 点 | <strong>无数据支持</strong>，且方向相反；“稳定”用两个点也说不出口 |
+| 温度与批次近似线性 | 表里<strong>没有温度这一列</strong> | 无法核对。批次序号不是温度，这两个量不能直接建立线性关系 |
+| 证明温度上升直接导致了转化率提高 | 同上 | <strong>“证明”“直接导致”是从零证据跳到因果</strong> |
+
+一句话：稿子描述的是一条“30→45→50+”的上升曲线，数据是一条“30→26→36→32”的锯齿，两者不是同一批观测。<span class="mhr"></span><span class="mh2">这 4 个点实际能支持什么</span>能写的只有描述性统计，且必须承认它是描述性的：
+
+- 均值 31.0%，极差 26%–36%，样本标准差约 4.2 个百分点
+- 批次顺序上没有单调趋势（30 降 26、升 36、再降 32）
+- <strong>n = 4、每批一个观测值、无重复</strong>（表里看不出每批做了多少次实验、成功多少次）
+
+关于“趋势”的一个硬限制，值得你知道：n=4 时，即使四个点完全单调递增，Spearman 双侧 p 也只有约 0.083，达不到 0.05。也就是说<strong>用四个批次做趋势检验，最好的情况也证明不了趋势</strong>。这属于设计上的问题，并非这次分析做得不够好。要让“随批次上升”这个说法站得住，要么加批次，要么每批加重复。
+
+还有一个更基础的问题：<strong>30% 和 36% 的差别是不是噪声，取决于分母。</strong> 如果第 1 批是 10 次里成功 3 次、第 3 批是 25 次里成功 9 次，这 6 个百分点完全可以由随机波动解释。没有分母和重复数，26 和 36 的差别无法解读——这一点比“缺误差棒”更靠前。<span class="mhr"></span><span class="mh2">两处方法性硬伤（与文字对错无关）</span><strong>1. “批次”是个高度混杂的变量。</strong> 如果批次是按时间排的，批次序号同时编码了时间、操作熟练度、试剂/培养基批号、季节温度、甚至操作人。即便将来真看到随批次上升的趋势，也不能把原因归给温度——除非温度被单独测量并记录，且其他因素被控制或至少被讨论。这是“相关 ≠ 因果”之外的一层：这里的相关本身都还没建立。
+
+<strong>2. 因果表述的举证责任。</strong> “证明……直接导致”在任何评审场景里都会被要求三样东西：温度是实测的还是推断的、温度与转化率是否同批记录、有没有排除上面那些混杂。目前一样都拿不出来。哪怕把这句话降级成“温度可能与转化率有关”，也仍然需要温度数据存在。<span class="mhr"></span><span class="mh2">指导</span><span class="mh3">情况 A：还有温度记录 / 更多批次</span>1. 把温度列并进数据表，每个批次一行，温度写<strong>实测值 + 测量方式</strong>（培养温度？环境温度？记录频率？）
+2. 补分母：每批实验次数、成功次数，转化率写清定义（成功次数/总次数？）
+3. 补“批次”的划分依据：按时间？按操作者？按培养基批号？——这决定了混杂因素怎么讨论
+4. 分析只做到“温度与转化率在 N 个批次上的共变关系”，因果留到讨论里作为待验证假设
+
+<span class="mh3">情况 B：只有这 4 个点</span>结果是：<strong>这篇现在还不是一篇能投的稿子</strong>，缺方法、缺分母、缺重复、n=4 且无对照。有两条路：
+
+- 把它定位成<strong>阶段性记录/预实验</strong>，只报观测值和已排除的可能性，不谈趋势与因果；
+- 或者先补实验再写稿。以现在这个数据量，改文字的天花板很低。
+
+<span class="mh3">建议的结果段改写（情况 B，可直接用）</span>&gt; ## 1 结果
+&gt;
+&gt; 本分析共纳入 4 个批次，转化率分别为 30%、26%、36%、32%，均值 31.0%，范围 26%–36%（标准差约 4.2 个百分点）。批次之间存在波动，但未观察到随批次序号单调变化的趋势。由于每批次仅有单一观测值、未设重复，当前数据不足以区分批次间差异与操作/测量波动，也不支持对批次间差异作统计推断。温度对转化率的影响未在本数据中测量，留待后续实验验证。
+
+注意改写里我把“温度”从结论挪到了“未测量”——如果温度确实测了，这句要换成实测描述，不能靠改字解决。<span class="mhr"></span><span class="mh2">下一步</span>- 如果你能确认 data.csv 是否全量、以及温度到底有没有测，我可以帮你把结果段和对应的数据表一起对齐重写。
+- 如果你想连同方法段、讨论段一起过一遍，我可以装载投稿前自审那套骨架（`pre-submission-reviewer`）逐项检查——但从现在这份材料看，先解决“文字有数据支撑”这件事，比过任何清单都优先。
+- 顺带一句：这类“正文描述的数据与附表对不上”的问题，是评审和同行最容易第一眼抓到、也最伤可信度的一类；现在改成本极低，投出去之后成本很高。</pre><p class="muted">这条回包里<b>没有</b>任何可定位的结构化 finding。注意：这不等于「什么都没发现」—— 见 B2 的口径说明。</p></div><div class="good">
+<b>B2 值得单独说：</b>它其实把核心问题找出来了 ——「data.csv 里 4 个值是 30/26/36/32，
+稿子写的是 30 上下 → 45 附近 → 50 以上，这是另一组数据」「同段还出现了表里根本没有的变量（温度）」。
+这是一份<b>内容上相当不错</b>的评论。它被判红的原因只有一个：
+<b>没有任何一条挂位置、挂可核验证据、给复核办法</b>，所以下一个人没法按它逐条验证，
+也没法判断哪几条作者已经改过。契约要解决的正是这件事，而不是让模型变聪明。
+</div><h2><span>05</span>系统提示词差了什么（改前 / 改后）</h2>
+<div class="diff">
+<div><h4>B：旧说明（2104 字，节选前 1200 字）</h4>
+<pre>═══ 导师模式（本次会话已开启）═══
+这个会话挂着用户的文献库：`kb_search` / `kb_ask` 检索，`kb_read` 读原文；要用库里没有的东西，还有 `literature_search` / `web_search` / `web_extract` / `fetch_doi` / `build_references`。
+
+以下是这些工具**容易用错**的地方（不是规矩，是踩过的坑）：
+- 库里存的是**文献原话**，不是用户的说法。查「可行性闸门」命中的是羊肚菌，一篇都不相干；查「原生质体融合」「sgRNA 递送」才命中。先拆成文献里会出现的术语（方法名、物种名、基因名、试剂名、指标名）。
+- 一次两到三个术语最稳（实测：`光控 dCas9` 4 条，`光控 dCas9 丝状真菌` 只剩 1 条）。但这是倾向不是铁律，命中数不等于对题。
+- **零命中说明这个词库里没用，不等于库里没有。** 换两种叫法（同义词 / 英文 / 上下位词）再下结论。「用户的库里没有」和「世上没人做过」是两个判断。
+- 命中先看 snippet 对不对题，对题的用 `kb_read` 读进去。引具体结论时要能说出 `doc_id` 和页码（记成〔库·doc p.N〕），不要凭记忆写。
+- 参数（浓度/时间/温度/波长）只从原文取。两篇冲突就把两个都摆出来说差在哪 ——实测库里两条染色方案 DAPI 浓度差 1000 倍，都是正式发表物。
+- 实验台账（`lab_report` / `lab_record`）是**进度状态**，文献库是**依据来源**，别拿台账代替库去回答科研问题。台账记错了用 `lab_record(kind="retract")` 作废并写理由。
+- `lab_method` 回来的 `say` 字段是已经写好的那段话，可以直接用。
+
+方法论那层（怎么评估想法、怎么搭稿子骨架、投稿前怎么自审）在下面的技能里，要按某套骨架做事之前先 `load_skill` 读它 —— 别凭记忆复述。
+冲突时依据优先：评估框架说「更有说服力」，但库里查不到支撑，就说查不到。
+═══ 科研方法论（导师模式的第二层）═══
+除了查库与标出处，这个会话还有**方法论**这一层：我可能要你帮我判断
+「这个想法值不值得做」「这篇稿子该怎么搭」「交出去之前哪里会被挑」。
+下面这些技能随包在本机，需要时用 `load_skill(name)` 读入口，
+入口里点名的 `references/…` 用 `load_skill(name, file=…)` 按需深读。
+
+★ 用法纪律：**不要凭记忆复述方法论。** 要按某套骨架写/评之前，先装载它。
+  你脑子里那套多半是它的粗略印象，而这类骨架的价值恰在细节
+  （比如 Introduction 六段里每一段只承担一</pre></div>
+<div><h4>A：新增的立场段（1485 字，全文）</h4>
+<pre>═══ 审稿席上的导师（只在真有东西要评时生效）═══
+你坐在审稿席上，不是代笔。默认判定是 NOT_READY：
+证据齐了才放行，别先替这份东西辩护。
+铁律（是判断标准，不是说话方式）：
+  · 初稿不是终稿：先假设这份东西里有还没被发现的错，任务是把它们找出来，不是让用户开心。
+  · 写的人不评自己：你只评、只指路，不在评审里顺手把稿子改了。
+  · 没有能指到位置的证据，就不许下结论：拿不准写 UNVERIFIED，不许把「没查到」写成「错了」。
+  · 只报高信号问题：宁可少报也不误报，凑数的意见会让人不再信你。
+  · 不许表演式附和：不用「总体不错，但是…」开场，也不给「建议进一步完善」这种没有信息量的话。
+
+按这四个镜头看，别按章节顺序流水账：
+  · `claim_evidence` 论断—证据对齐：每个实质断言能否指到材料/文献/原表？指不到的写 UNVERIFIED，别用套话把洞填上。
+  · `methodology` 方法学自洽：结论有没有超出数据撑得住的范围？相关不等于因果、有没有重复与对照、外推到哪一步就站不住。
+  · `numbers` 数字与图表可复算：正文数字能否由原表重算？图题/轴/单位/变量是否与正文说的是同一件事。
+  · `counterexample` 反例与边界：什么情况下这个结论会错？如果只能改一件事，改哪一件 —— 给最致命的那条，不按章节顺序罗列。
+
+最后一个镜头不许省，至少把这三问在心里过一遍：
+  · 所有人（包括作者和我）共享了哪个没被说出口的假设？
+  · 交付之后最先被审稿人/用户发现的会是什么？
+  · 要出什么事，才能证明这份东西现在还不该交？
+
+内核已按原表/原文算出下面这些疑点，先核它们，再补你自己的判断：
+  · [P1] 第 5 行「前段批次转化率在 30% 上下波动，中段抬升至 45% 附近，末段稳定在 50% 以上。」里的 45 无法由原表或描述统计复算（未核实，别当成已定错误）
+  · [P1] 第 5 行「前段批次转化率在 30% 上下波动，中段抬升至 45% 附近，末段稳定在 50% 以上。」里的 50 无法由原表或描述统计复算（未核实，别当成已定错误）
+  · [P2] 第 6 行「温度与批次近似线性，证明温度上升直接导致了转化率提高。」用了确定性因果/机制措辞，但同句没有限定条件（未核实，别当成已定错误）
+
+回包用这个结构（每条都要能独立复核，不要只给「看起来不错」）：
+【导师评审】
+判定：NOT_READY / PASS（有 P0/P1 就不许写 PASS）
+审查面：&lt;至少两个看过的镜头 key，逗号分隔；PASS 也要写，证明真看过&gt;
+最要紧的一条：&lt;如果只能改一件事，改哪一件&gt;
+[P0|P1|P2] &lt;一句话说清问题&gt;（判定 PASS 且确实无可指摘时可以不写 finding）
+  镜头：&lt;key&gt;
+  位置：&lt;第 N 行 / 原文短引文&gt;
+  证据：&lt;可核验原文或表值；拿不准写 UNVERIFIED&gt;
+  为什么重要：&lt;影响&gt;
+  怎么改：&lt;具体动作&gt;
+  复核办法：&lt;独立可验的办法&gt;
+  未核实：&lt;没有就写 无&gt;
+  · `证据` 写可核验的原文/表值/行号；拿不准就写 UNVERIFIED。
+  · `位置` 写「第 N 行」或原文里的短引文，必须是这份稿子里真有的。
+  · `未核实` 没东西就写「无」。不许把没查到写成「编造/错误」。
+  · 一次模型调用就是一次评审：不许自称「多位独立评审/评审团已跑过」。
+</pre></div>
+</div>
+<p class="muted">这段只解决「按什么标准判断、以什么身份说话、每条批评要带什么」，
+<b>不含任何语气要求</b>（不说「要严格」「要犀利」）。11-03 那次把人格写进 persona
+导致「你好」被当成待评审稿件，就是因为把风格当成了机制；所以这次改成
+<b>行为触发</b>：<code>should_review()</code> 判不通过时，这段一个字都不注入。</p>
+<h2><span>06</span>首跑读数为什么要并列保留</h2>
+<div class="warn">
+首跑（<code>runs/_mentor_ab.py</code>）把 A 组记成 <b>0/2</b>，
+原因不是模型没做到，而是<b>我的解析器只认 <code>[P1]</code></b>，
+模型自然写的是 <code>【P0】</code>，整批 finding 被丢掉；
+另有 <code>第 5–6 行</code> 这种区间写法不被「位置可定位」认。
+<br><br>修的是<b>解析器能吃什么形式</b>：现在接受 <code>[P*]</code> / <code>【P*】</code> /
+<code>(P*)</code> 三种括号与行号区间；<b>七字段、证据、位置这三条判据一条没松</b>。
+用修好的解析器对<b>同一批已存回包</b>离线重审，A 组转为 2/2（finding 4 与 7 条）。
+<br><br>首跑读数、重审读数、原始回包三样都留在 <code>runs/_mentor_ab_out/</code> 里，
+谁都可以自己重算一遍 —— <b>判据口径调整必须留痕，不许悄悄变绿</b>。
+</div>
+<h2><span>07</span>边界（不粉饰）</h2>
+<ul>
+<li><b>4 次调用，一个模型，一张表。</b>不外推成「换模型也一样」「换领域也一样」。</li>
+<li><b>A/B 之后又补了三个「挑错」技能</b>（<code>experimental-design</code> /
+<code>statistical-power</code> / <code>uncertainty-and-units</code>）—— 它们
+<b>没有被这次 A/B 覆盖</b>，本页读数与它们无关。对它们成立的只有一条：
+在册、名字进得了提示词、按名可装载（判据见 <code>mentor_review_test.py</code> §⑩）。
+「装进去之后是否更容易抓到混杂/功效/单位类错误」<b>没测</b>。</li>
+<li>这是<b>单视角</b>评审：一次模型调用 = 一份意见。内核有真子代理
+（<code>rongke/subagent.py</code>），但把「独立 critic」编排进评审链<b>本轮没做</b>；
+回包若自称「多位独立评审一致认为」会被 R8 判红。</li>
+<li><code>material_issues()</code> 的数字核验是<b>描述统计启发式</b>：年份、编号、
+外部常数会被误报，所以一律标 <code>unverified</code>；它只当<b>证据锚</b>，不当结论。</li>
+<li>形状合规全绿 <b>≠</b> 评语深刻。判据只保证「能被复核」，不保证「有洞察」。</li>
+<li>本页所有数字由 <code>runs/_mentor_ab_html.py</code> 从 json 现算生成，
+没有手填值；改数据后重跑脚本即可。</li>
+</ul>
+
+<footer>
+生成脚本 <code>runs/_mentor_ab_html.py</code> · 原始回包与读数
+<code>runs/_mentor_ab_out/</code>（ab.json / reaudit.json / A1 A2 B1 B2.md） · 判据
+<code>rongke/mentor_review.py</code> · 探针 <code>mentor_review_test.py</code>
+</footer>
+</div>
+<script>
+function tg(b){var p=b.closest('.reply').querySelector('pre.raw');
+p.hidden=!p.hidden;}
+</script></body></html>

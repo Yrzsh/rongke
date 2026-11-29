@@ -7,13 +7,47 @@ src=(root/'rongke/web/static/workspace.js').read_text(encoding='utf-8')
 a=src.index('function firstLine(');b=src.index('\nconst GLYPH',a)
 js=r'''
 const assert=require('assert');
-const document={querySelectorAll:()=>[],createElement:()=>node()};
+function mkEl(cls){
+  const el={};
+  el.className=cls||'';
+  el.classList={contains:c=>((' '+el.className+' ').indexOf(' '+c+' ')!==-1)};
+  el.children=[];el.dataset={};el._qs={};
+  el.appendChild=function(c){el.children.push(c);el.lastElementChild=c;return c;};
+  el.querySelector=function(s){if(!el._qs[s])el._qs[s]=mkEl('');return el._qs[s];};
+  el.setAttribute=function(){};
+  el.innerHTML='';el.textContent='';el.hidden=false;
+  return el;
+}
+const document={querySelectorAll:()=>[],createElement:()=>mkEl('')};
 function transcriptView(){return 'detailed'}
 function md(s){return '<p>'+s+'</p>'}
 const LIVE=false;
-function node(){const children={};return {dataset:{},_text:'',children,querySelector(s){if(!children[s])children[s]={dataset:{},setAttribute(){},innerHTML:'',textContent:'',hidden:false};return children[s]},setAttribute(){}}}
-let boxes=[];const host={querySelector(){return boxes.length?boxes[boxes.length-1]:null},appendChild(b){boxes.push(b)}};
+const host=mkEl('host');
 function cur(){return host}
+let SP_GROUP_SEQ=0;
+let LAST_PG=null;
+function ensureProcGroup(){
+  let pg=host.lastElementChild;
+  if(!pg||!pg.classList.contains('apg')){
+    pg=mkEl('spg apg');
+    pg._body=mkEl('spgb');
+    pg._toolCounts=new Map();pg._hasThink=false;pg._hasContext=false;
+    pg._head=mkEl('');pg._actIcon=mkEl('');pg._label=mkEl('');
+    host.appendChild(pg);
+  }
+  LAST_PG=pg;
+  return pg;
+}
+function refreshProcGroupHead(){}
+function appendToProcGroup(el,kind,isTool){
+  const pg=ensureProcGroup();
+  if(isTool){const k=kind||'tools';pg._toolCounts.set(k,(pg._toolCounts.get(k)||0)+1);}
+  else if(kind==='thinking'){pg._hasThink=true;}
+  else{pg._hasContext=true;}
+  pg._body.appendChild(el);
+  refreshProcGroupHead(pg);
+  return pg;
+}
 FUNCTIONS
 assert.equal(thinkSummary('## **检查文献**\n正文',false),'检查文献');
 assert.equal(thinkSummary('> `kb_search`\n\n- **验证页码**',false),'验证页码');
@@ -25,7 +59,7 @@ let box=addThink('# 检索\n正文\n\n尚未完成',true,{text_chars:5000,trunca
 assert.equal(box.dataset.open,'0');assert.equal(box.querySelector('.thinkstate').textContent,'推理中');
 assert.equal(box.querySelector('.thinkcut').hidden,false);
 assert.equal(box.querySelector('.tsumt').textContent,'检索');
-addThink('继续推理',true,{truncated:false});assert.equal(boxes.length,1);
+addThink('继续推理',true,{truncated:false});assert.equal(LAST_PG._body.children.length,1);
 assert.equal(box.querySelector('.thinkcut').hidden,true);
 box.dataset.open='1';paintThink(box,'完整内容',false,{});
 assert.equal(box.querySelector('.thinkb').innerHTML,'<p>完整内容</p>');

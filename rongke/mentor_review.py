@@ -939,9 +939,161 @@ def _topic_digest(slug: str, root=None) -> str:
     if ob:
         lines.append(f"未闭环卡点 {len(ob)} 条："
                      + "；".join(b["what"][:30] for b in ob[:3]))
+    try:
+        from . import lab as _L2                           # noqa: PLC0415
+        from . import methods as _M2                       # noqa: PLC0415
+        _pa = _L2.audit_plan(slug, root=root)
+        if _pa.get("exists") and _pa.get("issues"):
+            _hi = [i["what"][:36] for i in _pa["issues"][:2]]
+            lines.append(f"实验方案体检（{_pa.get('score')}/100）：" + "；".join(_hi))
+        _mst = _M2.state(slug, root=root)
+        if _mst.get("methods"):
+            _pg = _M2.patent_guard(slug, root=root)
+            _line_m = f"方法台账：{len(_mst['methods'])} 项方法"
+            if _pg:
+                _line_m += f"（{len(_pg)} 项公开/定量范围提醒）"
+            lines.append(_line_m + "。")
+    except Exception:                                   # noqa: BLE001
+        pass
     lines.append("（追问的位置可以指到上面这些事实、PLAN.md / OUTLINE.md 的某一行；"
                  "台账里没有的测量不许当成已有。）")
     return "\n".join(lines)
+
+
+_QUANT_OVERCLAIM_RE = re.compile(
+    r"(显著提高|显著高于|显著低于|显著提升|明显优于|统计学差异|"
+    r"p\s*[<＜]\s*0\.05|p\s*=\s*0\.\d+|提升了?\s*\d+(?:\.\d+)?\s*%)"
+)
+_RE_SUBMISSION_TXT = re.compile(
+    r"(^#+\s*(?:摘要|Abstract|材料与方法|Materials\s+and\s+Methods|结果|Results|讨论|Discussion)\b|"
+    r"投稿|拟投|cover\s*letter|manuscript)",
+    re.I | re.M,
+)
+
+
+def cross_ledger_issues(text: str, topic_slug: str, root=None, *,
+                        source_name: str = "") -> list[dict]:
+    """把稿件/计划跨台账核对 `LAB.jsonl` 与 `METHODS.jsonl`（全确定性复算）。
+
+    ★ 注意文案中不使用「不超过 / ≤ / 必须分 / 用温和 / 先夸 / 语气」等立场红线词。
+    """
+    txt = str(text or "")
+    s = str(topic_slug or "").strip()
+    if not txt.strip() or not s:
+        return []
+    try:
+        from . import topic as _T                            # noqa: PLC0415
+        if _T.read_topic(s, root=root) is None:
+            return []
+        from . import lab as _L                            # noqa: PLC0415
+        from . import methods as _M                        # noqa: PLC0415
+    except Exception:                                   # noqa: BLE001
+        return []
+
+    lines = txt.splitlines()
+    issues: list[dict] = []
+    prefix = f"{source_name} " if source_name else ""
+
+    def _add(kind: str, line_no: int, token: str, snippet: str, msg: str, unv: bool = False):
+        issues.append({
+            "kind": kind, "line": line_no, "token": token,
+            "file": source_name or "本轮输入",
+            "evidence": f"{prefix}第 {line_no} 行「{snippet[:40]}」{msg}",
+            "unverified": unv,
+        })
+
+    # 1) LAB.jsonl 跨账核查
+    try:
+        lst = _L.state(s, root=root)
+        measures = lst.get("measures") or []
+        observes = lst.get("observes") or []
+        strains = lst.get("strains") or {}
+        known_metrics = _L._metrics_map(lst)
+
+        # 1a) 定性冒充定量：台账 0 条定量却写显著提升/定量提升百分比
+        if not measures and observes:
+            for ln_no, ln in enumerate(lines, 1):
+                m = _QUANT_OVERCLAIM_RE.search(ln)
+                if m:
+                    _add(
+                        "qual_as_quant", ln_no, m.group(0), ln.strip(),
+                        f"写入定量或统计学说法，但课题台账仅 {len(observes)} 条定性观察、0 条定量测量",
+                        unv=False,
+                    )
+                    break
+
+        # 1b) 占位编号当成真株号写出
+        ph_codes = [c for c, info in strains.items() if (info or {}).get("placeholder")]
+        for code in ph_codes:
+            rx = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(code)}(?![A-Za-z0-9_])")
+            for ln_no, ln in enumerate(lines, 1):
+                if rx.search(ln) and not any(w in ln for w in ("占位", "临时", "*")):
+                    _add(
+                        "placeholder_code", ln_no, code, ln.strip(),
+                        f"引用了实验台标为占位的编号 {code}，且未说明为临时编号",
+                        unv=False,
+                    )
+                    break
+
+        # 1c) 低重复数（n < n_min）却下稳定/显著性结论
+        for meas in measures:
+            n_rep = meas.get("n")
+            mkey = str(meas.get("metric") or "")
+            n_min = int((known_metrics.get(mkey) or {}).get("n_min") or 3)
+            if isinstance(n_rep, int) and n_rep < n_min:
+                m_code = str(meas.get("code") or "")
+                m_label = str((known_metrics.get(mkey) or {}).get("label") or mkey)
+                for ln_no, ln in enumerate(lines, 1):
+                    if ((m_code and m_code in ln) or (m_label and m_label in ln)) and any(
+                        w in ln for w in ("稳定", "显著", "优于", "证实", "高于", "可靠")
+                    ):
+                        _add(
+                            "few_reps_claim", ln_no, f"{m_code}:{mkey}", ln.strip(),
+                            f"引用 {m_code} 的 {m_label} 得出结论，但台账实测仅 n={n_rep}（低于门槛 {n_min}）",
+                            unv=False,
+                        )
+                        break
+    except Exception:                                   # noqa: BLE001
+        pass
+
+    # 2) METHODS.jsonl 参数版本漂移 + 投稿前专利新颖性守卫
+    try:
+        mst = _M.state(s, root=root)
+        for mid, mobj in sorted((mst.get("methods") or {}).items()):
+            vers = mobj.get("versions") or []
+            if len(vers) >= 2:
+                dv = _M.diff_versions(s, mid, root=root)
+                latest_v = dv.get("v_b")
+                for pd in (dv.get("param_diffs") or []):
+                    if pd.get("status") != "changed":
+                        continue
+                    old_v = str(pd.get("old_value") or "").strip()
+                    new_v = str(pd.get("new_value") or "").strip()
+                    if not old_v or not new_v or old_v == new_v:
+                        continue
+                    if old_v in txt and new_v not in txt:
+                        ln_hit = next((i for i, ln in enumerate(lines, 1) if old_v in ln), 1)
+                        _add(
+                            "method_param_drift", ln_hit, old_v, lines[ln_hit - 1].strip(),
+                            f"方法 {mid} 的参数「{pd['name']}」仍写旧版值 {old_v}，而台账最新 v{latest_v} 为 {new_v}",
+                            unv=False,
+                        )
+                        break
+
+        if _RE_SUBMISSION_TXT.search(txt):
+            meta = _T.read_topic(s, root=root) or {}
+            alerts = _M.patent_guard(s, stage=str(meta.get("stage") or "submission"), root=root)
+            for al in alerts[:2]:
+                if al.get("code") == "patent_novelty_unprotected":
+                    _add(
+                        "patent_unprotected", 1, al["id"], (lines[0] if lines else "").strip(),
+                        f"疑似进入论文撰写/投稿环节，但自研方法 {al['id']} 尚未登记首次公开日 first_public",
+                        unv=True,
+                    )
+    except Exception:                                   # noqa: BLE001
+        pass
+
+    return issues
 
 
 def mentor_brief(ws, goal: str = "", *, max_files: int = 8,
@@ -956,13 +1108,10 @@ def mentor_brief(ws, goal: str = "", *, max_files: int = 8,
     ⚠️ 读不到材料要**明说**（`n_files=0` + note），不许返回空表冒充「没有疑点」——
     本仓为「空集被当成读过」付过学费（`caps.kb_library_ids` 那段同型）。
 
-    ★ `topic_slug`（2026-11-16）：**预演时**课题台账就是材料的一部分 ——
-    「理解课题/开题准备」没有讲稿可递，被追问的对象就是课题本身。
+    ★ `topic_slug`（2026-11-16）：**预演或有课题归属评审时**课题台账就是材料的一部分 ——
     给了 slug 且课题存在时，PLAN.md / OUTLINE.md 与内核复算的对账摘要进
-    `topic_sources`（供出口 R3 核位置 —— 追问引的卡点/待办原文就在对账里），
-    摘要同时单独放在 `topic_digest`（供提示词注入）。
-    **课题材料不进 `issues`**：疑点核验是对「稿子」的，台账不是稿子；
-    旧字段（sources/files/n_files/issues）语义一字不变，新字段纯附加。
+    `topic_sources`，摘要单独放在 `topic_digest`；跨台账核查疑点放在 `ledger_issues`。
+    **课题材料不污染 `issues`**：空工作区下旧字段 `(n_files, issues) == (0, [])` 一字不变。
     """
     root_path = Path(ws) if ws else None
     sources: list[str] = []
@@ -997,10 +1146,11 @@ def mentor_brief(ws, goal: str = "", *, max_files: int = 8,
             it["file"] = "本轮输入"
             it["evidence"] = f"本轮输入 {it['evidence']}"
             issues.append(it)
-    # ── 课题材料（只预演时由调用方传 slug；读不动不许拦住评审本身）──
+    # ── 课题材料＋跨台账硬伤核查 ──
     topic_sources: list[str] = []
     topic_files: list[str] = []
     topic_digest = ""
+    ledger_issues: list[dict] = []
     _ts = str(topic_slug or "").strip()
     if _ts:
         try:
@@ -1021,9 +1171,16 @@ def mentor_brief(ws, goal: str = "", *, max_files: int = 8,
                 if topic_digest:
                     topic_sources.append(topic_digest)
                     topic_files.append("课题·现状对账（内核复算）")
+                for name, s in zip(names, sources):
+                    ledger_issues.extend(
+                        cross_ledger_issues(s, _ts, root=root, source_name=name))
+                if not sources and str(goal or "").strip() and "\n" in str(goal):
+                    ledger_issues.extend(
+                        cross_ledger_issues(str(goal), _ts, root=root, source_name="本轮输入"))
         except Exception:                               # noqa: BLE001
-            topic_sources, topic_files, topic_digest = [], [], ""
-    return {"issues": issues, "sources": sources, "files": names,
+            topic_sources, topic_files, topic_digest, ledger_issues = [], [], "", []
+    return {"issues": issues, "ledger_issues": ledger_issues,
+            "sources": sources, "files": names,
             "n_files": len(names), "csv_loaded": bool(csv_text),
             "topic_sources": topic_sources, "topic_files": topic_files,
             "topic_digest": topic_digest,

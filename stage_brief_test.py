@@ -120,6 +120,24 @@ with tempfile.TemporaryDirectory() as td:
        "system 增量与事实里的长度同源（两处真相）")
     eq("uncertainty-and-units" in system, True,
        "随包技能正文真的到了 system（不是只在 JSON 里挂名）")
+    for _core_sk in ("paper-spine", "nature-figure", "nature-writing", "nature-polishing"):
+        eq(_core_sk in injected, True,
+           f"paper-writing 挂载后注入核心八步工作流技能：{_core_sk}")
+    eq("write_section" in system and "compile" in system, True,
+       "paper-spine 八步协议第 6/7 步（write_section / compile）完整进入 system 不被截断")
+    eq((Path(__file__).resolve().parent / "rongke" / "skills" / "paper-spine" / "SKILL.md").is_file(),
+       True, "自研替代技能 rongke/skills/paper-spine/SKILL.md 随包存在")
+
+# ── [5b] ★ 剥离 YAML frontmatter：预算 100% 留给可执行正文 ──
+eq("license: MIT" in r["text"] or "description: Tracks physical" in r["text"], False,
+   "★ build_brief 自动剥离顶部 YAML frontmatter（不浪费上下文预算）")
+eq("# Uncertainty and units" in r["text"], True,
+   "剥离 frontmatter 后正控注入真正的方法论正文")
+r_nw = build_brief(["nature-writing"], 1200)
+eq("license: Apache-2.0" in r_nw["text"], False,
+   "随包技能同样剥离 YAML frontmatter")
+eq("荣珂硬规程" in r_nw["text"], True,
+   "随包技能首屏即注高密度硬规程正文")
 
 # ── [6] ★ 线上事件接线：装配事实不能只躺在 assembly_out 里 ──
 import inspect                                        # noqa: E402

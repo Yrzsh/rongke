@@ -36,6 +36,62 @@ def _load_skill(name: str, file: str = "") -> str:
     return text
 
 
+def _make_load_skill(registry=None) -> "Callable[[str, str], str]":
+    """带会话内去重与 stage-brief 前置免重传的 `load_skill` 执行体。"""
+
+    def load_skill(name: str, file: str = "") -> str:
+        nm = str(name or "").strip()
+        fl = str(file or "").strip()
+        text = read_skill_text(nm, file=fl)
+        if text.startswith("⛔"):
+            raise RuntimeError(text)
+
+        trace = getattr(registry, "trace", None) or []
+        prev_seq = None
+        for c in trace:
+            if not getattr(c, "ok", False):
+                continue
+            if getattr(c, "name", "") not in ("load_skill", "read_skill"):
+                continue
+            ca = getattr(c, "args", None) or {}
+            c_name = str(ca.get("name") or "").strip()
+            c_file = str(ca.get("file") or "").strip()
+            if c_name == nm and c_file == fl:
+                prev_seq = getattr(c, "seq", None)
+                break
+
+        def _refs_hint() -> str:
+            try:
+                from .stages import skill_files
+                files = skill_files(nm)
+            except Exception:                            # noqa: BLE001
+                files = []
+            if not files:
+                return ""
+            shown = ", ".join(files[:10])
+            more = f" 等共 {len(files)} 个文件" if len(files) > 10 else ""
+            return f"\n可用参考子文件（需深读时传 file=...）：{shown}{more}"
+
+        if prev_seq is not None:
+            return (
+                f"✓ 技能「{nm}」{'(' + fl + ') ' if fl else ''}"
+                f"已在本轮 #{prev_seq} 装载过，正文未变动，直接沿用前文协议即可。"
+                + (_refs_hint() if not fl else "")
+            )
+
+        brief_full = getattr(registry, "_brief_full_skills", None) or set()
+        if not fl and nm in brief_full:
+            return (
+                f"✓ 技能「{nm}」完整入口协议已由内核在 SYSTEM"
+                "【写作前必读 · 内核确定性前置】全文注入；"
+                f"本步已完成阶段技能装载登记（免重复灌入 {len(text)} 字符）。"
+                + _refs_hint()
+            )
+        return text
+
+    return load_skill
+
+
 AUDIT_FIGURE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -118,13 +174,34 @@ PLOT_DATA_SCHEMA = {
                             "time_series / line / scatter / box / violin / bar / "
                             "paired / heatmap / hist"),
         },
-        "x": {"type": "string", "description": "x 轴列名（留空则用建议里的）"},
-        "y": {"type": "string", "description": "y 轴列名（留空则用建议里的）"},
+        "x": {"type": "string", "description": "x 轴列名（留空则用建议里的；将直接显示为轴标签，建议用可读名称）"},
+        "y": {"type": "string", "description": "y 轴列名（留空则用建议里的；将直接显示为轴标签，建议带单位或清晰名称）"},
         "group": {"type": "string",
                   "description": ("分组列名（分组的柱/箱/小提琴，以及时间序列的分线）。"
                                   "留空时若有分类列会自动用第一个 —— 时间序列**务必**"
                                   "按组分层，否则各组会被串成一条来回折返的线。")},
         "title": {"type": "string", "description": "图题（留空则自动生成为「y by x」）"},
+        "xlabel": {"type": "string",
+                   "description": ("类别/横轴的可读标题（中文 + 单位）。**不要**让程序列名"
+                                   "（strain / increase_pct）出现在期刊图上。传空串表示不写轴标题。")},
+        "ylabel": {"type": "string",
+                   "description": "数值轴的可读标题，带单位，如「增产幅度（%）」「原生质体产量（×10⁷ 个/g）」"},
+        "color": {"type": "string",
+                  "description": ("bar/barh：按哪一列上色并出图例（如处理方式 treatment）。"
+                                  "留空时若同一类别有多行且其他分类列不同，会自动选一列。")},
+        "label": {"type": "string",
+                  "description": ("barh：拼进柱标签的区分列（逗号分隔），如 target 柱标签附上 strain，"
+                                  "得到「腺苷 · ZJB19050」。")},
+        "agg": {"type": "string", "enum": ["", "none", "mean"],
+                "description": ("bar/barh 同一类别多行时怎么办。留空 = 自动判定：只有其他分类列全一致"
+                                "（真重复测量）才求均值；否则**逐行**画，绝不把不同条件平均成一个数。"
+                                "none = 强制逐行；mean = 强制求均值（会提示风险）。"
+                                "文献汇总表（每行一篇文献的一个报道值）请用 none。")},
+        "ref": {"type": "number",
+                "description": ("bar/barh：基准线位置（虚线）。数值是相对出发菌株/对照的百分比时填 100；"
+                                "y 列名含 of_parent / 相对 / 对照 时会自动画 100%。")},
+        "ref_label": {"type": "string",
+                      "description": "基准线旁的文字，如「出发菌株 = 100%」"},
         "width_mm": {"type": "number",
                      "description": "最终物理宽度 mm。默认 89（单栏），双栏用 183"},
         "journal": {"type": "string", "description": "目标期刊（如 nature），影响图注字数上限"},
@@ -208,8 +285,19 @@ READ_FILE_SCHEMA = {
     "properties": {
         "path": {"type": "string",
                  "description": "工作区内的文件路径（相对工作区即可，例如「素材.md」）"},
+        "section": {"type": "string",
+                    "description": "可选。仅针对 Markdown 文件：按标题文本或章号精读单章"
+                                   "（如「二、方法」或「Discussion」），只返回该章起止内容，省上下文。"},
+        "start_line": {"type": "integer",
+                       "description": "可选。起始行号（从 1 起，含），配合 end_line 精读局部行区间。"},
+        "end_line": {"type": "integer",
+                     "description": "可选。结束行号（从 1 起，含）。"},
+        "offset": {"type": "integer",
+                   "description": "可选。字符起始偏移（从 0 起），适合大文件分段接力续读。"},
+        "limit": {"type": "integer",
+                  "description": "可选。本次最多读取多少字符（与 max_chars 等义，取较小正值）。"},
         "max_chars": {"type": "integer",
-                      "description": "最多返回多少字符（默认 20000）。超长会截断并如实说明。"},
+                      "description": "最多返回多少字符（默认 20000）。超长会截断并附目录索引。"},
     },
     "required": ["path"],
 }
@@ -229,6 +317,22 @@ WRITE_FILE_SCHEMA = {
                                   "false（默认）=整篇覆盖。"},
     },
     "required": ["path", "text"],
+}
+
+
+EDIT_FILE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": {"type": "string",
+                 "description": "工作区内已有文本文件的相对路径（例如「综述.md」或「outline.md」）。"},
+        "old_text": {"type": "string",
+                     "description": "原文中要替换的精确片段（含上下文，默认必须在文件中唯一命中 1 次）。"},
+        "new_text": {"type": "string",
+                     "description": "替换后的新片段（留空字符串即删除该片段）。"},
+        "replace_all": {"type": "boolean",
+                        "description": "默认 false（要求唯一匹配防误改）；仅在确认全文件批量替换时设为 true。"},
+    },
+    "required": ["path", "old_text", "new_text"],
 }
 
 
@@ -711,7 +815,7 @@ COMPOSE_DECK_SCHEMA = {
 }
 
 
-def _make_read_file() -> "Callable[..., str]":
+def _make_read_file(extra_read_roots: "list[Path] | None" = None) -> "Callable[..., str]":
     """读**本任务工作区里的文本文件**。
 
     ★ 这是内核一直缺的一个**基元**，2026-09-21 实跑才抓到。
@@ -734,7 +838,15 @@ def _make_read_file() -> "Callable[..., str]":
     安全边界：注册表的工作区围栏只管 `mutating` 工具，读工具默认豁免；
     所以**围栏必须写在这里**，否则 `read_file("/etc/passwd")` 就是一条读取通道。
     """
-    def read_file(path: str, max_chars: int = 20000) -> str:
+    def read_file(
+        path: str,
+        max_chars: int = 20000,
+        section: str = "",
+        start_line: int | None = None,
+        end_line: int | None = None,
+        offset: int | None = None,
+        limit: int | None = None,
+    ) -> str:
         root = Path.cwd().resolve()
         raw = str(path or "").strip()
         if not raw:
@@ -752,23 +864,54 @@ def _make_read_file() -> "Callable[..., str]":
             raise RuntimeError(
                 f"⛔ 越界：{p}\n   本任务工作区是 {root}，只能读它里面的文件。")
 
+        from_extra_root = False
+        if not p.exists() and not Path(raw).is_absolute() and extra_read_roots:
+            for _er in extra_read_roots:
+                try:
+                    _er_res = Path(_er).resolve()
+                    _ep = (_er_res / raw).resolve()
+                    if _ep != _er_res and _er_res not in _ep.parents:
+                        continue
+                    if _ep.is_file() or _ep.is_dir():
+                        p = _ep
+                        from_extra_root = True
+                        break
+                except Exception:
+                    continue
+
         if p.is_dir():
             names = sorted(x.name + ("/" if x.is_dir() else "") for x in p.iterdir())
-            return (f"（{raw} 是**目录**，不是文件）里面有 {len(names)} 项：\n  "
+            ro_tag = " [只读父工作区]" if from_extra_root else ""
+            return (f"（{raw}{ro_tag} 是**目录**，不是文件）里面有 {len(names)} 项：\n  "
                     + "\n  ".join(names[:60]))
         if not p.is_file():
-            # ★ 找不到时**列出真实邻居** —— 这一条直接治"猜路径"：
-            #   实测模型会连猜 58 次不同的名字（.md→.docx→.pdf→materials/…），
-            #   而它缺的从来不是"更努力的猜"，是**一份真实清单**。
+            # ★ 找不到时**列出真实邻居** —— 若父目录存在于工作区内，优先列父目录里的文件，
+            #   直接治 `tool_results/#23-kb_bibtex.txt` 类子目录盲猜空转。
+            hints: list[str] = []
+            try:
+                if p.parent != root and root in p.parent.parents and p.parent.is_dir():
+                    sub = sorted(x.name + ("/" if x.is_dir() else "")
+                                 for x in p.parent.iterdir())[:60]
+                    rel_dir = p.parent.relative_to(root).as_posix()
+                    hints.append(
+                        f"   目录 `{rel_dir}/` 里真实有的是：\n    "
+                        + ("\n    ".join(f"{rel_dir}/{nm}" for nm in sub) if sub else "（空）")
+                    )
+            except Exception:
+                pass
             try:
                 near = sorted(x.name + ("/" if x.is_dir() else "")
                               for x in root.iterdir())[:60]
             except Exception:
                 near = []
-            raise RuntimeError(
-                f"文件不存在：{raw}\n   工作区 {root} 里真实有的是：\n    "
+            hints.append(
+                f"   工作区 {root} 顶层真实有的是：\n    "
                 + ("\n    ".join(near) if near else "（空）")
-                + "\n   ⚠️ 请**照抄**上面某个名字，不要再换后缀或换目录去猜。")
+            )
+            raise RuntimeError(
+                f"文件不存在：{raw}\n"
+                + "\n".join(hints)
+                + "\n   ⚠️ 请**照抄**上面某个路径，不要再换后缀或换目录去猜。")
 
         blob = p.read_bytes()
         text, enc, err = "", "", ""
@@ -784,14 +927,120 @@ def _make_read_file() -> "Callable[..., str]":
                 f"{err}。二进制文件（pdf/docx/图片）请用 `import_document` "
                 f"或 `figure_audit_extract`，别用本工具。")
 
-        cap = int(max_chars) if str(max_chars).strip() else 20000
+        caps_cand: list[int] = []
+        if str(max_chars if max_chars is not None else "").strip():
+            caps_cand.append(int(max_chars))
+        if limit is not None and str(limit).strip():
+            caps_cand.append(int(limit))
+        cap = min(caps_cand) if caps_cand else 20000
         cap = max(200, min(cap, 200000))
-        head = (f"═══ {p.name} ═══（{len(blob)} 字节 · 编码 {enc} · "
-                f"{text.count(chr(10)) + 1} 行）\n")
+
+        ro_mark = " [来自只读父工作区]" if from_extra_root else ""
+        total_lines = text.count("\n") + 1
+        lines = text.splitlines()
+
+        def _headings(max_level: int = 6) -> list[tuple[int, int, str]]:
+            out_h: list[tuple[int, int, str]] = []
+            for idx, ln in enumerate(lines):
+                m = re.match(r"^\s*(#{1,6})\s+(.+?)\s*$", ln)
+                if m and len(m.group(1)) <= max_level:
+                    out_h.append((idx, len(m.group(1)), m.group(2).strip()))
+            return out_h
+
+        sec_q = str(section or "").strip()
+        if sec_q:
+            hs = _headings(6)
+            sq_low = sec_q.lower()
+            hit = None
+            # 先找精确相等或前缀命中，再退到子串命中
+            for idx, lvl, htxt in hs:
+                hl = htxt.lower()
+                if hl == sq_low or hl.startswith(sq_low):
+                    hit = (idx, lvl, htxt)
+                    break
+            if hit is None:
+                for idx, lvl, htxt in hs:
+                    if sq_low in htxt.lower():
+                        hit = (idx, lvl, htxt)
+                        break
+            if hit is None:
+                toc = "\n  ".join(
+                    f"L{idx + 1}: {'#' * lvl} {htxt}" for idx, lvl, htxt in hs[:40]
+                )
+                return (
+                    f"═══ {p.name} ═══（共 {total_lines} 行 · 编码 {enc}）\n"
+                    f"⚠️ 未找到匹配标题 section={sec_q!r}。\n"
+                    + (f"文件标题目录（可用 section='...' 或 start_line/end_line 精确读取）：\n  {toc}"
+                       if toc else "该文件没有 Markdown `#` 标题，请用 start_line/end_line 或 offset 读取。")
+                )
+            h_idx, h_lvl, h_title = hit
+            end_idx = len(lines)
+            for nxt_idx, nxt_lvl, _ in hs:
+                if nxt_idx > h_idx and nxt_lvl <= h_lvl:
+                    end_idx = nxt_idx
+                    break
+            slice_txt = "\n".join(lines[h_idx:end_idx])
+            head_sec = (
+                f"═══ {p.name} [章节: {h_title} · 第 {h_idx + 1}-{end_idx} 行 / "
+                f"共 {total_lines} 行] ═══（编码 {enc}）\n"
+            )
+            if len(slice_txt) > cap:
+                return (
+                    head_sec + slice_txt[:cap]
+                    + f"\n…（本节已截断：节长 {len(slice_txt)} 字符，给了前 {cap} 字符；"
+                      f"可用 start_line/end_line 分段细读。）"
+                )
+            return head_sec + slice_txt
+
+        if start_line is not None or end_line is not None:
+            s_ln = max(1, int(start_line or 1))
+            e_ln = min(len(lines), int(end_line or len(lines)))
+            if e_ln < s_ln or not lines:
+                return (
+                    f"═══ {p.name} [第 {s_ln}-{e_ln} 行 / 共 {total_lines} 行] ═══\n"
+                    "（所选行区间为空）"
+                )
+            slice_txt = "\n".join(lines[s_ln - 1:e_ln])
+            head_ln = (
+                f"═══ {p.name} [第 {s_ln}-{e_ln} 行 / 共 {total_lines} 行] ═══"
+                f"（编码 {enc}）\n"
+            )
+            if len(slice_txt) > cap:
+                return (
+                    head_ln + slice_txt[:cap]
+                    + f"\n…（区间已截断：共 {len(slice_txt)} 字符，给了前 {cap} 字符；请缩小行区间。）"
+                )
+            return head_ln + slice_txt
+
+        if offset is not None:
+            off = max(0, min(int(offset or 0), len(text)))
+            chunk = text[off:off + cap]
+            end_off = off + len(chunk)
+            head_off = (
+                f"═══ {p.name} [字符 {off}..{end_off} / 全文 {len(text)}] ═══"
+                f"（{len(blob)} 字节 · 编码 {enc} · {total_lines} 行）\n"
+            )
+            if end_off < len(text):
+                return (
+                    head_off + chunk
+                    + f"\n…（未完：全文 {len(text)} 字符，续读请传 offset={end_off}。）"
+                )
+            return head_off + chunk
+
+        head = (f"═══ {p.name}{ro_mark} ═══（{len(blob)} 字节 · 编码 {enc} · "
+                f"{total_lines} 行）\n")
         if len(text) > cap:
+            hs_top = _headings(3)
+            toc_note = ""
+            if hs_top:
+                toc_items = " | ".join(
+                    f"L{idx + 1}: {'#' * lvl} {htxt}" for idx, lvl, htxt in hs_top[:20]
+                )
+                toc_note = f"\n章节目录（可直接传 section='标题' 或 start_line/end_line 精读）：\n  {toc_items}"
             return (head + text[:cap]
                     + f"\n…（已截断：全文 {len(text)} 字符，这里给了前 {cap} 字符。"
-                      f"要读后面用 max_chars 调大，或分段读。）")
+                      f"可用 section / start_line+end_line / offset={cap} 精确读后续部分。）"
+                    + toc_note)
         return head + text
 
     return read_file
@@ -895,6 +1144,132 @@ def _make_write_file() -> "Callable[..., str]":
                 f"   末 80 字：…{back.strip()[-80:]}")
 
     return write_file
+
+
+def _make_edit_file() -> "Callable[..., str]":
+    """对工作区内已有文本文件做**精准局部替换**（原子落盘 + 写后读回）。
+
+    消除改一句长句或一个错别字就被迫 `write_file` 覆盖整篇万字稿的架构病：
+    默认要求 `old_text` 精确匹配 1 次，防误改、不破坏其余章节与图表锚点。
+    """
+    def edit_file(path: str, old_text: str, new_text: str, replace_all: bool = False) -> str:
+        root = Path.cwd().resolve()
+        raw = str(path or "").strip()
+        if not raw:
+            raise RuntimeError("path 不能为空：给工作区里的相对路径（如「综述.md」）。")
+        p = Path(raw)
+        if not p.is_absolute():
+            p = root / p
+        try:
+            p = p.resolve()
+        except Exception as e:
+            raise RuntimeError(f"路径无法解析：{raw}（{type(e).__name__}: {e}）") from None
+
+        if p != root and root not in p.parents:
+            raise RuntimeError(
+                f"⛔ 越界：{p}\n   本任务工作区是 {root}，只能编辑它里面的文件。")
+        if not p.is_file():
+            raise RuntimeError(f"文件不存在：{p}（新建文件请用 write_file）。")
+
+        old_s = str(old_text or "")
+        new_s = str(new_text if new_text is not None else "")
+        if not old_s:
+            raise RuntimeError("old_text 不能为空：请提供要替换的精确原文片段。")
+        if old_s == new_s:
+            raise RuntimeError("old_text 与 new_text 完全相同，未做任何修改。")
+
+        try:
+            orig = p.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        except Exception as e:
+            raise RuntimeError(f"读取失败 {p}：{type(e).__name__}: {e}") from None
+
+        old_norm = old_s.replace("\r\n", "\n")
+        new_norm = new_s.replace("\r\n", "\n")
+        cnt = orig.count(old_norm)
+        fuzzy_note = ""
+        spans: list[tuple[int, int]] = []
+        if cnt:
+            start_at = 0
+            while True:
+                i = orig.find(old_norm, start_at)
+                if i < 0:
+                    break
+                spans.append((i, i + len(old_norm)))
+                start_at = i + len(old_norm)
+        else:
+            import re as _re
+            toks = [t for t in _re.split(r"\s+", old_norm.strip()) if t]
+            if toks:
+                rx = _re.compile(r"\s*".join(_re.escape(t) for t in toks))
+                found = [(m.start(), m.end()) for m in rx.finditer(orig)]
+                if len(found) == 1 or (found and replace_all):
+                    spans = found
+                    cnt = len(found)
+                    fuzzy_note = "（old_text 与原文仅空白/换行不同，已按规范化空白唯一匹配）"
+        if cnt == 0:
+            import difflib as _difflib
+            lines_orig = orig.splitlines()
+            first_q = next((ln.strip() for ln in old_norm.splitlines() if ln.strip()), "")
+            scored = []
+            if first_q:
+                for idx_l, ln in enumerate(lines_orig, 1):
+                    ls = ln.strip()
+                    if not ls:
+                        continue
+                    ratio = (1.0 if first_q in ls or ls in first_q
+                             else _difflib.SequenceMatcher(None, first_q[:120], ls[:120]).ratio())
+                    if ratio >= 0.45:
+                        scored.append((ratio, idx_l, ln[:400]))
+                scored.sort(key=lambda x: (-x[0], x[1]))
+            hint = ""
+            if scored[:2]:
+                hint = "\n最接近的行（原文逐字，可直接复制作为 old_text）：\n" + "\n".join(
+                    f"  L{idx_l}: {snip}" for _, idx_l, snip in scored[:2]
+                )
+            raise RuntimeError(
+                f"在 {p.name} 中未找到精确匹配的 old_text（请先用 read_file 核对原文空白与标点）。{hint}")
+        if cnt > 1 and not replace_all:
+            raise RuntimeError(
+                f"old_text 在 {p.name} 中命中了 {cnt} 处，为防误改已拒绝。"
+                "请补充前后上下文使其唯一匹配，或显式传 replace_all=true。")
+
+        if not replace_all:
+            spans = spans[:1]
+        pos = spans[0][0]
+        line_no = orig.count("\n", 0, pos) + 1
+        pieces: list[str] = []
+        last = 0
+        for s_i, e_i in spans:
+            pieces.append(orig[last:s_i])
+            pieces.append(new_norm)
+            last = e_i
+        pieces.append(orig[last:])
+        updated = "".join(pieces)
+        replaced_n = len(spans)
+        before = p.stat().st_size
+
+        tmp = p.with_name("." + p.name + ".tmp")
+        try:
+            import os as _os
+            tmp.write_text(updated, encoding="utf-8", newline="\n")
+            _os.replace(tmp, p)
+            back = p.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            raise RuntimeError(f"原子写盘/读回失败 {p}：{type(e).__name__}: {e}") from None
+        if back != updated:
+            raise RuntimeError(f"⚠️ 写后回读对不上：{p}，请用 read_file 复核。")
+
+        after = p.stat().st_size
+        delta = len(updated) - len(orig)
+        ctx_a = max(0, pos - 80)
+        ctx_b = min(len(updated), pos + len(new_norm) + 80)
+        ctx = updated[ctx_a:ctx_b]
+        return (f"✔ 已局部编辑：{p.name}（替换 {replaced_n} 处，首处第 {line_no} 行，"
+                f"{before} → {after} 字节，字符变化 {delta:+d}，全文 {len(back)} 字符）{fuzzy_note}\n"
+                f"   绝对路径：{p}\n"
+                f"   编辑后上下文（请核对句子是否完整）：\n{'…' if ctx_a else ''}{ctx}{'…' if ctx_b < len(updated) else ''}")
+
+    return edit_file
 
 
 def _make_audit_deck(cfg) -> "Callable[..., str]":
@@ -1306,7 +1681,9 @@ def _make_plot_data(cfg) -> "Callable[..., str]":
     """
     def plot_data(table: str, kind: str = "", x: str = "", y: str = "",
                   group: str = "", title: str = "", width_mm: float = None,
-                  journal: str = "") -> str:
+                  journal: str = "", xlabel: str = None, ylabel: str = "",
+                  color: str = "", label: str = "", agg: str = "",
+                  ref: float = None, ref_label: str = "") -> str:
         import json as _json
         from . import analysis as _an
 
@@ -1320,13 +1697,17 @@ def _make_plot_data(cfg) -> "Callable[..., str]":
         try:
             rep = _an.analyze(tp, kind=kind, x=x, y=y, group=group,
                               title=title, width_mm=width,
+                              xlabel=xlabel, ylabel=ylabel,
+                              color=color, label=label, agg=agg,
+                              ref=ref, ref_label=ref_label,
                               out_dir=wd, python_exe=(cfg.python or None),
                               timeout=float(getattr(cfg, "timeout", 300)))
-        except _an.TableError as e:
+        except (_an.TableError, ValueError) as e:
             raise RuntimeError(str(e))
 
         payload: dict = {
             "table": tp.name,
+            "warnings": (rep.get("plan") or {}).get("warnings") or [],
             "columns": rep.get("columns"),
             "suggestions": rep.get("suggestions"),
             "plan": rep.get("plan"),
@@ -1605,6 +1986,17 @@ LAB_RECORD_SCHEMA = {
         "status": {"type": "string", "description": "（experiment/progress/plan）状态：planned/running/blocked/done/dropped"},
         "plan_id": {"type": "string", "description": "（experiment/todo）所属实验计划 id"},
         "experiment_id": {"type": "string", "description": "（todo）关联实验 id"},
+        "controls": {"type": "string", "description": "（experiment）对照组设置（如 空白+溶剂+阳性对照）"},
+        "replicates": {"type": "integer", "description": "（experiment）生物学重复数（建议 >=3）"},
+        "method_id": {"type": "string", "description": "（experiment）绑定的方法台账 id（可带 @vN，如 peg@v2）"},
+        "method_version": {"type": "integer", "description": "（experiment）绑定的方法版本号"},
+        "metrics": {"type": "array", "items": {"type": "string"},
+                    "description": "（experiment）该实验预计产出的定量指标 key 列表"},
+        "feeds": {"type": "array", "items": {"type": "string"},
+                  "description": "（experiment）供大纲哪些章节 id 使用"},
+        "depends_on": {"type": "array", "items": {"type": "string"},
+                       "description": "（experiment）前置依赖实验 id 列表"},
+        "acceptance": {"type": "string", "description": "（experiment）过线/质控合格判据"},
         "metric": {"type": "string",
                    "description": "指标 key：growth_rate / biomass / mannitol / adenosine / "
                                   "ferment_period（或先用 kind=metric 注册的 key）"},
@@ -1671,6 +2063,14 @@ LAB_PLAN_SCHEMA = {
                     "due": {"type": "string"},
                     "follow_up_at": {"type": "string"},
                     "priority": {"type": "string", "enum": ["high", "normal", "low"]},
+                    "controls": {"type": "string", "description": "对照组设置"},
+                    "replicates": {"type": "integer", "description": "重复数 n"},
+                    "method_id": {"type": "string", "description": "绑定方法台账 id"},
+                    "method_version": {"type": "integer", "description": "绑定方法版本号"},
+                    "metrics": {"type": "array", "items": {"type": "string"}},
+                    "feeds": {"type": "array", "items": {"type": "string"}},
+                    "depends_on": {"type": "array", "items": {"type": "string"}},
+                    "acceptance": {"type": "string", "description": "合格/质控判据"},
                 },
                 "required": ["title"],
             },
@@ -1930,6 +2330,38 @@ ADVISOR_READ_SCHEMA = {
     "required": ["slug"],
 }
 
+TOPIC_ECOSYSTEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["diagnose", "sync_evidence", "handoff", "apply_findings"],
+            "description": (
+                "生态联动动作："
+                "diagnose=汇总课题/大纲/实验方案体检/方法专利/就绪度评分与下一步；"
+                "sync_evidence=把 LAB.jsonl 定量结果与 METHODS.jsonl 参数出处同步进 EVIDENCE.md（保留手写段）；"
+                "handoff=编译论文写作(manuscript)/组会汇报(group_meeting)/机制图(diagram)数据包；"
+                "apply_findings=将导师评审或预演问题清单幂等写入 BLOCKERS.jsonl 与 LAB.jsonl 待办。"
+            ),
+        },
+        "slug": {"type": "string", "description": "（可选）课题名；diagnose/handoff 留空取当前课题，写盘建议显式传"},
+        "target": {
+            "type": "string",
+            "enum": ["manuscript", "group_meeting", "diagram", "evidence"],
+            "description": "（仅 handoff 用）目标下游：manuscript / group_meeting / diagram / evidence",
+        },
+        "advisor_slug": {"type": "string", "description": "（handoff 可选）结合哪位导师模型预测追问靶点"},
+        "write_to_workspace": {"type": "boolean", "description": "（handoff 可选）是否把数据包和 lab.csv 落盘到当前工作区"},
+        "findings": {
+            "type": "array",
+            "description": "（apply_findings 可选）结构化导师发现 [{tag, title, lens, location, evidence, fix}]",
+            "items": {"type": "object"},
+        },
+        "review_text": {"type": "string", "description": "（apply_findings 可选）含 [P0]/[Q1] 的完整导师评审/预演文本"},
+    },
+    "required": ["action"],
+}
+
 
 def _make_topic_tools(root: "Path | str | None" = None) -> dict:
     """返回 10 个课题工具的执行体。`root` 显式传入 ⇒ 单测可指向临时目录，不碰真账。
@@ -2133,6 +2565,9 @@ def _make_topic_tools(root: "Path | str | None" = None) -> dict:
                    follow_up_days=None, next_follow_up: str = "",
                    priority: str = "", progress=None, status: str = "",
                    plan_id: str = "", experiment_id: str = "",
+                   controls: str = "", replicates=None, method_id: str = "",
+                   method_version=None, metrics=None, feeds=None,
+                   depends_on=None, acceptance: str = "",
                    fields=None, placeholder=None, seq=None, target=None,
                    reason: str = "") -> str:
         """记一条实验事实。**这是"下一步"唯一的依据来源**。
@@ -2160,7 +2595,10 @@ def _make_topic_tools(root: "Path | str | None" = None) -> dict:
                   follow_up_at=follow_up_at, follow_up_days=follow_up_days,
                   next_follow_up=next_follow_up, priority=priority,
                   progress=progress, status=status, plan_id=plan_id,
-                  experiment_id=experiment_id)
+                  experiment_id=experiment_id, controls=controls,
+                  replicates=replicates, method_id=method_id,
+                  method_version=method_version, metrics=metrics,
+                  feeds=feeds, depends_on=depends_on, acceptance=acceptance)
         if fields:
             kw["fields"] = fields
         if target:
@@ -2211,7 +2649,10 @@ def _make_topic_tools(root: "Path | str | None" = None) -> dict:
             "n_todos": len(r["todos"]),
             "overall_progress_pct": r["progress"]["overall_progress_pct"],
             "experiments": [{"id": x["id"], "title": x["title"], "due": x.get("due", ""),
+                             "controls": x.get("controls", ""), "n": x.get("n", ""),
+                             "method_id": x.get("method_id", ""),
                              "follow_up_at": x.get("follow_up_at", "")} for x in r["experiments"]],
+            "plan_audit": r.get("plan_audit", {}),
             "digest": L.digest(s, root=root),
         }, ensure_ascii=False)
 
@@ -2389,10 +2830,13 @@ def _make_topic_tools(root: "Path | str | None" = None) -> dict:
             if want not in st["methods"]:
                 raise RuntimeError(f"方法不存在：{want!r}。已有的：{sorted(st['methods'])}")
             m = st["methods"][want]
-            return json.dumps({"ok": True, "slug": s, "method": m,
-                               "patent": MW.patent_view(s, want, root=root),
-                               "md": MW.render_md(s, root=root)},
-                              ensure_ascii=False)
+            out_m = {"ok": True, "slug": s, "method": m,
+                     "patent": MW.patent_view(s, want, root=root),
+                     "md": MW.render_md(s, root=root)}
+            if len(m.get("versions") or []) >= 2:
+                out_m["version_diff"] = MW.diff_versions(s, want, root=root)
+            return json.dumps(out_m, ensure_ascii=False)
+        stage_now = str((T.read_topic(s, root=root) or {}).get("stage") or "")
         return json.dumps({
             "ok": True, "slug": s,
             "methods": {k: {"title": v["title"], "origin": v["origin"],
@@ -2401,6 +2845,7 @@ def _make_topic_tools(root: "Path | str | None" = None) -> dict:
                             "n_observes": len(v["observes"]),
                             "has_patent": bool(v["patent"])}
                         for k, v in st["methods"].items()},
+            "patent_alerts": MW.patent_guard(s, stage=stage_now, root=root),
             "n_retracted": st["n_retracted"],
             "md": MW.render_md(s, root=root),
             "say": ("还没有记过任何方法" if not st["methods"]
@@ -2429,10 +2874,43 @@ def _make_topic_tools(root: "Path | str | None" = None) -> dict:
                               "已修 nan/inf 静默污染与删失值分桶")
         return json.dumps(rep, ensure_ascii=False)
 
+    def topic_ecosystem(action: str, slug: str = "", target: str = "manuscript",
+                        advisor_slug: str = "", write_to_workspace: bool = False,
+                        findings=None, review_text: str = "") -> str:
+        """课题 360° 全生态联动：体检 / 同步证据 / 编译下游数据包 / 导师发现落地。"""
+        from . import ecosystem as ECO
+        act = str(action or "").strip().lower()
+        if act not in ("diagnose", "sync_evidence", "handoff", "apply_findings"):
+            raise RuntimeError(f"不支持的 ecosystem action：{action!r}")
+        if act in ("sync_evidence", "apply_findings"):
+            s = (slug or "").strip()
+            if not s:
+                known = ", ".join(x["slug"] for x in T.list_topics(root=root)) or "（一个都没有）"
+                raise RuntimeError(
+                    f"topic_ecosystem(action={act!r}) 必须显式传 slug —— 这是改盘操作，"
+                    f"不许默默写入「上次用过的课题」。已知课题：{known}。")
+        else:
+            s = _cur(slug)
+        try:
+            if act == "diagnose":
+                res = ECO.diagnose_ecosystem(s, root=root, advisor_slug=advisor_slug)
+            elif act == "sync_evidence":
+                res = ECO.sync_lab_to_evidence(s, root=root)
+            elif act == "handoff":
+                wd = Path.cwd() if write_to_workspace else None
+                res = ECO.compile_handoff_pack(
+                    s, target=target, root=root, advisor_slug=advisor_slug, write_dir=wd)
+            else:
+                res = ECO.apply_mentor_findings(
+                    s, findings=findings, review_text=review_text, root=root)
+        except (ValueError, KeyError, OSError) as e:
+            raise RuntimeError(str(e)) from None
+        return json.dumps(res, ensure_ascii=False)
+
     return {"topic_status": topic_status, "topic_use": topic_use,
             "raise_blocker": raise_blocker, "resolve_blocker": resolve_blocker,
             "topic_write": topic_write, "topic_link": topic_link,
-            "topic_update": topic_update,
+            "topic_update": topic_update, "topic_ecosystem": topic_ecosystem,
             "lab_record": lab_record, "lab_plan": lab_plan,
             "lab_report": lab_report,
             "lab_method": lab_method,
@@ -2542,7 +3020,8 @@ def refresh_plot_schema(registry) -> None:
     except Exception:                                      # noqa: BLE001
         pass      # 刷新失败不该让内核起不来；模型至少还能看到内置那几种
 
-def install_builtins(self, *, kb_domain: str = "kb", topic_domain: str = "topic") -> None:
+def install_builtins(self, *, kb_domain: str = "kb", topic_domain: str = "topic",
+                     extra_read_roots: "list[Path] | None" = None) -> None:
     # 这两个不由 registry 执行，而是主循环特判（因为它们要触发门禁 / 退出）
     self.registry.register(Tool(
         name="deliver_task",
@@ -2567,11 +3046,13 @@ def install_builtins(self, *, kb_domain: str = "kb", topic_domain: str = "topic"
     self.registry.register(Tool(
         name="read_file",
         description=("读**本任务工作区里的文本文件**（.md/.txt/.json/.csv…，UTF-8 或 GBK），"
-                     "返回正文，超长会截断并如实说明。**找不到文件时会列出工作区里"
+                     "返回正文；支持按章节（`section='二、方法'`）、按行区间"
+                     "（`start_line`/`end_line`）或按字符偏移（`offset`/`limit`）精读大文件，避免反复重读全文。"
+                     "超长会截断并附章节目录索引；**找不到文件时会列出所在子目录及工作区里"
                      "真实有的名字**，直接照抄即可。注意：pdf/docx 用 `import_document`，"
                      "网页用 `web_extract` —— 本工具只读工作区内的纯文本。"),
         parameters=READ_FILE_SCHEMA,
-        fn=_make_read_file(),
+        fn=_make_read_file(extra_read_roots=extra_read_roots),
         domain="core",
     ))
     # ★ 写工作区里的文本文件。**`read_file` 的对偶基元**（2026-10-14 实跑抓到）：
@@ -2587,6 +3068,16 @@ def install_builtins(self, *, kb_domain: str = "kb", topic_domain: str = "topic"
                      "只能写工作区内；pdf/docx 用 `import_document`/`export_docx`。"),
         parameters=WRITE_FILE_SCHEMA,
         fn=_make_write_file(),
+        domain="core",
+        mutating=True,
+    ))
+    self.registry.register(Tool(
+        name="edit_file",
+        description=("对工作区内**已有文本文件做精准局部替换**（原子落盘 + 写后读回）。"
+                     "**修改长稿的某段/某句、改大纲或局部润色时优先用这个，严禁整篇 write_file 覆盖**。"
+                     "默认要求 old_text 在文件中唯一命中 1 次；跨多处批量替换传 replace_all=true。"),
+        parameters=EDIT_FILE_SCHEMA,
+        fn=_make_edit_file(),
         domain="core",
         mutating=True,
     ))
@@ -2627,10 +3118,10 @@ def install_builtins(self, *, kb_domain: str = "kb", topic_domain: str = "topic"
     # 而 lit-review 技能的 retract 指令需要这个能力才能落地。
     self.registry.register(Tool(
         name="verify_citation",
-        description=("核验单条引文：① DOI 是否真实存在 ② 是否**已被撤稿** "
-                     "③ 元数据是否与稿件里写的一致（标题/年份/作者）。"
-                     "核验参考文献时逐条调用它，不要只看 fetch_doi 的元数据 —— "
-                     "fetch_doi 不会告诉你一篇论文已经被撤了。"),
+        description=("核验引文：① DOI 是否真实存在 ② 是否**已被撤稿** "
+                     "③ 元数据是否与稿件里写的一致（标题/年份/作者），并返回完整作者/期刊/卷期页自动回填文献池。"
+                     "支持单条 `doi` 或批量 `dois=[...]`（最多 25 条，多条引文优先批量传 `dois` 替代逐条循环）。"
+                     "不要只看 fetch_doi 的元数据 —— fetch_doi 不会告诉你一篇论文已经被撤了。"),
         parameters=VERIFY_SCHEMA,
         fn=verify_citation,
         domain="core",
@@ -2660,7 +3151,7 @@ def install_builtins(self, *, kb_domain: str = "kb", topic_domain: str = "topic"
             },
             "required": ["name"],
         },
-        fn=_load_skill,
+        fn=_make_load_skill(self.registry),
         domain="core",
     ))
     # ★★ 课题台账（导师模式 P1/P2，2026-09-22；挂载形状 W25，2026-10-06）。
@@ -3149,6 +3640,20 @@ def install_builtins(self, *, kb_domain: str = "kb", topic_domain: str = "topic"
         parameters=ADVISOR_READ_SCHEMA,
         fn=_tfn["advisor_read"],
         domain=topic_domain,
+    ))
+    self.registry.register(Tool(
+        name="topic_ecosystem",
+        description=(
+            "**全生态联动枢纽**：把课题 / 大纲 / 实验设计体检 / 方法版本与专利 / 证据表 / 导师整改闭环打通。\n"
+            "四种动作：\n"
+            "  · `diagnose` —— 现算「开做实验 / 组会答辩 / 写作投稿」三大就绪度与瓶颈清单；\n"
+            "  · `sync_evidence` —— 把 LAB.jsonl 实测定量均值±SD(n) 与 METHODS.jsonl 最新参数同步进 EVIDENCE.md（保留手写段）；\n"
+            "  · `handoff` —— 编译论文写作 (`manuscript`) / 组会 PPT 与预演 (`group_meeting`) / 机制图 (`diagram`) 数据包，可选写入工作区 `lab.csv`；\n"
+            "  · `apply_findings` —— 将导师评审 `[P0]/[P1]` 或预演 `[Q1]` 盲区幂等落地成 `BLOCKERS.jsonl` 卡点与 `LAB.jsonl` 待办。"),
+        parameters=TOPIC_ECOSYSTEM_SCHEMA,
+        fn=_tfn["topic_ecosystem"],
+        domain=topic_domain,
+        mutating=True,
     ))
     # 图面体检（**会写盘**：审计报告落在工作区里，所以标 mutating 让围栏管）。
     # 存在理由：图有一类独有的失败 —— **所有程序都退出 0，图是错的**。

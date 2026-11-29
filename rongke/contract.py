@@ -409,16 +409,22 @@ def deck_recipe_lines(indent: str = "  ") -> str:
 
 
 
-def _ensure_review_stages(ids: list[str], want_figure: bool = True) -> list[str]:
+def _ensure_review_stages(ids: list[str], want_figure: bool = True,
+                          allow_search: bool = True) -> list[str]:
     """给综述类任务补齐**流程上必然要经过**的阶段，并保持流水线顺序。
 
     ## 补什么、插在哪
 
     | 阶段 | 何时补 | 插在哪 |
     |---|---|---|
+    | `search`   | `allow_search` 为真时 | 最前（`fulltext` 之前） |
     | `fulltext` | 总是（综述必然要落到"有没有全文"这一关） | `search` 之后 |
+    | `read`     | 总是（全文下载后必做多模态分析建知识库） | `fulltext` 之后 |
     | `outline`  | 总是 | `draft` **之前** |
     | `figure`   | `want_figure` 为真时 | `outline` 之后、`draft` **之前** |
+    | `polish`   | 总是 | `draft` 之后 |
+    | `verify`   | 总是（成稿引文与出处对齐核验） | `polish` 之后 |
+    | `review`   | 总是（投稿前独立模拟审稿） | `verify` 之后 |
 
     ## 为什么是"插入"而不是"追加"
 
@@ -448,21 +454,50 @@ def _ensure_review_stages(ids: list[str], want_figure: bool = True) -> list[str]
         else:
             out.append(sid)
 
+    # ⓪ search：除非用户明确否定检索，否则长综述补齐多视角检索入口
+    if allow_search and "search" not in out:
+        if "fulltext" in out:
+            out.insert(out.index("fulltext"), "search")
+        else:
+            out.insert(0, "search")
     # ① fulltext：要写作/要检索的成篇任务，必然要落到"有没有全文"这一关。
-    #    没被关键词推出来时，插在 search 之后；没有 search 就插在 draft 之前。
     if "fulltext" not in out:
         if "search" in out:
             out.insert(out.index("search") + 1, "fulltext")
         else:
             _insert_before("draft", "fulltext")
-    # ② outline：结构必须先冻结
+    # ② read：下载全文后执行多模态分析与精读建库
+    if "read" not in out:
+        if "fulltext" in out:
+            out.insert(out.index("fulltext") + 1, "read")
+        else:
+            _insert_before("draft", "read")
+    # ③ outline：结构必须先冻结
     _insert_before("draft", "outline")
-    # ③ figure：图必须先于正文（插在 outline 之后，保证"先定结构、再出图、再写"）
+    # ④ figure：图必须先于正文（插在 outline 之后，保证"先定结构、再出图、再写"）
     if want_figure and "figure" not in out:
         if "outline" in out:
             out.insert(out.index("outline") + 1, "figure")
         else:
             _insert_before("draft", "figure")
+    # ⑤ polish → verify → review：全稿写完后过润色、引文出处对齐核验与独立模拟审稿闭环
+    if "polish" not in out:
+        if "draft" in out:
+            out.insert(out.index("draft") + 1, "polish")
+        else:
+            out.append("polish")
+    if "verify" not in out:
+        if "polish" in out:
+            out.insert(out.index("polish") + 1, "verify")
+        else:
+            out.append("verify")
+    if "review" not in out:
+        if "verify" in out:
+            out.insert(out.index("verify") + 1, "review")
+        elif "polish" in out:
+            out.insert(out.index("polish") + 1, "review")
+        else:
+            out.append("review")
     return out
 
 
@@ -601,7 +636,17 @@ class TaskContract:
             #   draft 之前、`figure` 插在 draft 之前、`fulltext` 插在 search 之后。
             #   插入位置错了就等于顺序错了（`plan_text` 是逐条编号念给模型的）。
             if self._is_review_like and self._is_long_review:
-                ids = _ensure_review_stages(ids, want_figure=self.needs_figure)
+                _s_blob = " ".join([self.raw_goal, self.goal, " ".join(self.constraints)]).lower()
+                _search_kws = ("检索", "查文献", "找文献", "文献调研", "搜集文献")
+                _search_negated = (
+                    any(_only_negated(_s_blob, kw) for kw in _search_kws)
+                    or any(kw in " ".join(self.forbidden).lower() for kw in ("检索", "查文献"))
+                )
+                if _search_negated:
+                    ids = [s for s in ids if s != "search"]
+                ids = _ensure_review_stages(
+                    ids, want_figure=self.needs_figure, allow_search=not _search_negated
+                )
             self.stages = ids
         if self.target_chars is None:
             self.target_chars = extract_target_chars(
@@ -851,13 +896,15 @@ class TaskContract:
             "1. `kb_coverage(topics=[…])` —— **先判库里够不够**（把题目拆成 5–8 个",
             "   **三字以上或英文**的主题词；中文两字词会被索引静默丢弃，回包会点名它们）。",
             "   - `need_more_literature=false` ⇒ **库够用，跳过下面的检索入库**，",
-            "     直接进入大纲；缺哪一篇就只补那一篇，**不要重开一轮全量检索**。",
+            "     直接进入多模态建库与大纲；缺哪一篇就只补那一篇，**不要重开一轮全量检索**。",
             "   - `need_more_literature=true` ⇒ 只针对它点出的 `gaps` 去补。",
-            "2. `literature_search(query=…)` —— 找候选（OpenAlex/arXiv/Crossref/PubMed）。",
-            "3. `literature_fetch(dois=[…])` —— **取全文**。它按三条路依次试：",
+            "2. `literature_search(query=…)` —— 先检索文献候选（OpenAlex/arXiv/Crossref/PubMed）。",
+            "3. `literature_fetch(dois=[…])` —— **能下载的下载全文**。它按三条路依次试：",
             "   Europe PMC 全文 → Unpaywall OA 直链 → doi.org 内容协商。",
-            "   拿到什么就如实报什么（`route` 字段写着走的是哪条路）。",
-            "4. `kb_add` / `kb_ingest` —— 把 `literature_fetch` 回的 `file` 路径入库。",
+            "   拿到什么就如实报什么（`route` 字段写着走的是哪条路，不可达记入死区）。",
+            "4. `convert_pdf` + `kb_add` / `kb_ingest`（或写作台 `analyze_multimodal`）——",
+            "   **下载后多模态分析建知识库**：不仅入正文文本，还抽取结构化表格、",
+            "   图注与定量指标卡片，形成可按章引用的文献知识库。",
             "5. 回到第 1 步**用同一批主题词再判一次**，直到够用。",
             "",
             "⚠️ `literature_fetch` 说没取到时，**那是「这几条路这次没成」，",
@@ -889,13 +936,14 @@ class TaskContract:
             "",
             f"{budget}。",
             "",
-            "装载 `paper-spine` 技能并按其协议执行，产出 `outline.md` 落盘。",
+            "根据多模态知识库敲定并冻结大纲（装载 `paper-spine` 技能），产出 `outline.md` 落盘",
+            "（若使用工作台则 `set_outline` → `freeze_outline` 锁定结构）。",
             "**每一章都必须写清这四样**，缺一样不算完成：",
-            "  ① 一句话论证（这一章要向读者证明什么，不是「这一章讲什么」）",
-            "  ② 要引的 `doc_id` 清单（**从 kb_coverage / kb_search 的回包里照抄**，",
+            "  ① 必写核心信息与一句话论证（`required_info`：本章要证明什么、用到哪些指标/机制表，不是「这一章讲什么」）",
+            "  ② 要引的 `doc_id` 清单（**从知识库 / kb_coverage / kb_search 回包照抄**，",
             "     不许凭记忆写；这一章写的时候只能引这里列出的）",
             "  ③ 本章目标字数（加起来要对得上总预算）",
-            "  ④ 本章图表（要画什么；**不要图也要写「本章不配图，理由：…」**）",
+            "  ④ 本章先导图表（先作图再写作；**不要图也要写「本章不配图，理由：…」**）",
             "",
             # ★ 文献下限必须**在大纲阶段就摊开**，不能在交付时才算账。
             #   交付时才说"少 20 篇"= 一次返工；大纲阶段就知道每章该有几篇，
@@ -929,6 +977,17 @@ class TaskContract:
         `mentor_mode_text` 那段更严的纪律（标注审计），那段与这段**互补不重复**：
         这里讲工具面（怎么用），那里讲诚信面（怎么标注、怎么被核）。
         """
+        line3 = (
+            "3. 课题台账/草稿笔记可记 〔库·<doc_id> p.<页码>〕 备查，但正式论文/综述正文与参考文献表"
+            "统一用 [1..N] 数字引注（或写作台 [doc_id] 编译为 [1..N]），严禁在成稿中残留 〔库·…〕 内部标签。"
+            if self.needs_writing else
+            "3. 结论标出处：〔库·<doc_id> p.<页码>〕—— doc_id 与页码**照抄回包**，\n   不许凭记忆写、不许编。"
+        )
+        tail_line = (
+            "本地库覆盖不足时，直接按上方「全文获取开工动作」调用 `literature_search` + `literature_fetch` 补齐并入池，不要停步反问用户。"
+            if self._is_long_review else
+            "库里没有就先明说「库里没有」，再问要不要联网补（`literature_search` 等）。"
+        )
         return "\n".join([
             "═══ 文献库开工动作（要用库的任务，先做这几步）═══",
             "",
@@ -939,15 +998,14 @@ class TaskContract:
             "   `hits[].doc_id` 与**页码**；这两样是后面标出处的唯一凭据。",
             "2. `kb_read(doc_id=…, page_from=…)` —— 按页读全文；回包会如实报全文总长，",
             "   截断了就明说截断了。",
-            "3. 结论标出处：〔库·<doc_id> p.<页码>〕—— doc_id 与页码**照抄回包**，",
-            "   不许凭记忆写、不许编。",
+            line3,
             "4. 要把新文献留下来：`kb_add(src=\"doi:…\")` / `kb_ingest(paths=…)` ——",
             "   **只收 PDF 原文**（Markdown 是 `convert_pdf` 的产物，给人读、写 Obsidian，",
             "   进不了库）。",
             "5. 读了有价值的东西，顺手用 `topic_write(doc=\"reading\", …)` 记进课题台账：",
             "   doc_id + 从它拿到什么 + 和课题什么关系 —— 下次会话才记得住。",
             "",
-            "库里没有就先明说「库里没有」，再问要不要联网补（`literature_search` 等）。",
+            tail_line,
             "════════════════════════════════════════════",
         ])
 
@@ -964,6 +1022,11 @@ class TaskContract:
         lines = [
             "═══ 交稿纪律（内核**程序化核验**，不是写作建议）═══",
             f"目标字数：{tgt}",
+            "",
+            "交付顺序纪律（严格闭环，不许倒序或一次吐全文）：",
+            "  1. 先作图后写文（先完成大纲规划的图表制作/登记与 `audit_figure` / `register_figure`）。",
+            "  2. 分节增量写作（按章调 `evidence_pack` 逐节写，**严禁一次输出多章全文**）。",
+            "  3. 终稿润色 → 拼装 → 检验（`polish` → `assemble` / `compile` → `verify` + `render`）。",
             "",
             "交付方式：调用 deliver_task 时必须附上**正文全文**——",
             "  · 短稿（≤2000 字）：直接填 draft_text",

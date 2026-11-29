@@ -368,6 +368,8 @@ def mentor_mode_text() -> str:
         "- 实验台账（`lab_report` / `lab_record`）是**进度状态**，文献库是**依据来源**，"
         "别拿台账代替库去回答科研问题。台账记错了用 `lab_record(kind=\"retract\")` 作废并写理由。",
         "- `lab_method` 回来的 `say` 字段是已经写好的那段话，可以直接用。",
+        "- `topic_ecosystem` 可联动大纲/实验体检/方法专利/证据表（`diagnose` / `sync_evidence` / `handoff` / `apply_findings`），"
+        "把实测参数与定量均值直接送到写作、组会或整改待办里。",
         "",
         "方法论那层（怎么评估想法、怎么搭稿子骨架、投稿前怎么自审）在下面的技能里，"
         "要按某套骨架做事之前先 `load_skill` 读它 —— 别凭记忆复述。",

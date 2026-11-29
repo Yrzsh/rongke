@@ -438,7 +438,8 @@ BUILTIN_PROFILES: dict[str, SubagentProfile] = {
         maxTurns=0,
         permissionMode="auto",
         injectAgentsMd=True,
-        body="你是一个能干活的执行体。按任务契约把事情做完，"
+        body="你是一个能干活的执行体，使用工作区的文件/文献/写作工具把事情做完；"
+             "注意：你没有 shell / bash / 命令执行工具，请勿尝试或假设执行命令行脚本。"
              "交付时用 deliver_task 附上真实的 call_seq 证据。",
         source="builtin",
     ),
@@ -688,7 +689,8 @@ def find_agents_md(root: "Path | str | None" = None) -> Path | None:
 
 
 def subagent_brief(profile: SubagentProfile, task: str,
-                   agents_md: str = "") -> str:
+                   agents_md: str = "",
+                   has_parent_ro: bool = False) -> str:
     """子代理的第一句话：角色 + 硬约束 + 任务。
 
     ★ 这里**必须**告诉它「父级只看得到你最后交的那一段」——
@@ -711,6 +713,10 @@ def subagent_brief(profile: SubagentProfile, task: str,
     if profile.is_plan:
         rules.append("权限模式是 **plan**：写类工具已经从你的清单里移除 —— "
                      "只交方案，方案要具体到可以直接动手。")
+    if has_parent_ro:
+        rules.append("父工作区已作为**只读区**挂载：若任务提到父工作区文件"
+                     "（如 `文献池.json`、`outline.md`、`综述.md`），"
+                     "可直接调 `read_file(path=...)` 读取（只读，绝不可写回父工作区）。")
     if profile.maxTurns:
         rules.append(f"步数上限 {profile.maxTurns} 步，到点就结束。"
                      "请把力气花在交付上，不要开新战线。")
@@ -873,11 +879,22 @@ class SubagentRunner:
             return SubagentResult(profile=prof.name, ok=False,
                                   reason="task 是空的 —— 派活要写清楚派什么")
 
+        ws = self._make_workspace(prof.name)
+        before = self._host_state()
+        extra_ro: list[Path] = []
+        if self.host is not None and before.get("cwd"):
+            try:
+                pws = Path(before["cwd"]).resolve()
+                if pws != ws.resolve() and pws.is_dir():
+                    extra_ro.append(pws)
+            except Exception:
+                pass
+
         max_turns = prof.maxTurns if prof.maxTurns > 0 else self.default_max_turns
         # ★ 独立实例（红线 1）：自己的 registry / gate / fence / telemetry / MCP 连接。
         #   memory 不挂：一场子任务不该往父级的会话台账里写东西。
         from .loop import Rongke
-        child = Rongke(cfg=self.cfg, use_memory=False)
+        child = Rongke(cfg=self.cfg, use_memory=False, extra_read_roots=extra_ro or None)
 
         allowed = allowed_tool_names(prof, child.registry)
         notes = profile_diagnoses(prof, child.registry)
@@ -901,14 +918,13 @@ class SubagentRunner:
                 warnings.append("profile 要求注入项目规约，但仓库里没有 "
                                 + "/".join(AGENTS_FILENAMES) + " —— 不注入空壳")
 
-        ws = self._make_workspace(prof.name)
         # ★ 交付文本只从**子实例的结果对象**里取。子级的事件一律**不外传**：
         #   `_collector` 只在本地数工具次数、记交付声明，父级的 emit 一条都不接。
         collected = _Collector()
-        before = self._host_state()
         try:
             with self._slot:
-                rr = child.run(goal=subagent_brief(prof, task, agents_md),
+                rr = child.run(goal=subagent_brief(prof, task, agents_md,
+                                                   has_parent_ro=bool(extra_ro)),
                                max_steps=max_turns, workspace=ws, on_event=collected)
         finally:
             # 子实例自带一套 MCP 连接与本地存储句柄。委派是可以反复发生的动作，
@@ -1111,7 +1127,7 @@ SUBAGENT_SCHEMA = {
         "profile": {
             "type": "string",
             "description": ("子代理角色名。内置 `explore`（只读检索，不注入项目规约）"
-                            "与 `coder`（通用干活）。留空 = coder。"),
+                            "与 `coder`（通用文件与写作读写，不含 shell/命令执行工具）。留空 = coder。"),
         },
     },
     "required": ["task"],

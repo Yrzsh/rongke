@@ -453,6 +453,147 @@ def patent_view(slug: str, mid: str, root=None) -> dict:
     }
 
 
+def diff_versions(slug: str, mid: str, v_a: int | None = None,
+                  v_b: int | None = None, root=None) -> dict:
+    """对比同一方法的两个版本（默认倒数第二版 vs 最新版）：参数增删改、出处漂移与实操成败统计。"""
+    st = state(slug, root=root)
+    m = st["methods"].get(mid)
+    if m is None:
+        raise ValueError(f"方法不存在：{mid!r}。已有的：{sorted(st['methods'])}")
+    vers = list(m.get("versions") or [])
+    by_ver = {int(v.get("version") or 0): v for v in vers}
+    obs_summary: dict[str, dict] = {}
+    for o in m.get("observes") or []:
+        vk = str(o.get("version") or "未标版本")
+        row = obs_summary.setdefault(vk, {"worked": 0, "failed": 0, "total": 0})
+        row["total"] += 1
+        if o.get("worked"):
+            row["worked"] += 1
+        elif o.get("failed"):
+            row["failed"] += 1
+
+    if len(vers) < 2 and (v_a is None or v_b is None):
+        return {
+            "ok": True, "slug": slug, "id": mid, "title": m.get("title", ""),
+            "has_diff": False, "n_versions": len(vers),
+            "v_a": (vers[0].get("version") if vers else None),
+            "v_b": (vers[-1].get("version") if vers else None),
+            "param_diffs": [],
+            "step_diffs": {"added": [], "removed": []},
+            "what_changed": (vers[-1].get("what_changed", "") if vers else ""),
+            "observes_by_version": obs_summary,
+        }
+
+    va_num = int(v_a) if v_a is not None else int(vers[-2].get("version") or 1)
+    vb_num = int(v_b) if v_b is not None else int(vers[-1].get("version") or 1)
+    if va_num not in by_ver or vb_num not in by_ver:
+        raise ValueError(f"方法 {mid} 缺少指定版本（请求 v{va_num} vs v{vb_num}，"
+                         f"已有：{sorted(by_ver)}）")
+    va = by_ver[va_num]
+    vb = by_ver[vb_num]
+
+    pa_map = {str(p.get("name") or "").strip(): p for p in (va.get("params") or [])}
+    pb_map = {str(p.get("name") or "").strip(): p for p in (vb.get("params") or [])}
+    order: list[str] = []
+    for p in (va.get("params") or []) + (vb.get("params") or []):
+        nm = str(p.get("name") or "").strip()
+        if nm and nm not in order:
+            order.append(nm)
+
+    param_diffs = []
+    for nm in order:
+        oa = pa_map.get(nm)
+        ob = pb_map.get(nm)
+        if oa is None and ob is not None:
+            param_diffs.append({
+                "name": nm, "status": "added",
+                "old_value": "", "new_value": ob.get("value", ""),
+                "old_src": "", "new_src": ob.get("src", ""),
+                "src_shifted": False,
+            })
+        elif ob is None and oa is not None:
+            param_diffs.append({
+                "name": nm, "status": "removed",
+                "old_value": oa.get("value", ""), "new_value": "",
+                "old_src": oa.get("src", ""), "new_src": "",
+                "src_shifted": False,
+            })
+        elif oa is not None and ob is not None:
+            old_v = str(oa.get("value") or "")
+            new_v = str(ob.get("value") or "")
+            old_s = str(oa.get("src") or "")
+            new_s = str(ob.get("src") or "")
+            changed = (old_v != new_v) or (old_s != new_s)
+            param_diffs.append({
+                "name": nm,
+                "status": "changed" if changed else "unchanged",
+                "old_value": old_v, "new_value": new_v,
+                "old_src": old_s, "new_src": new_s,
+                "src_shifted": old_s != new_s,
+            })
+
+    steps_a = [str(x) for x in (va.get("steps") or [])]
+    steps_b = [str(x) for x in (vb.get("steps") or [])]
+    set_a, set_b = set(steps_a), set(steps_b)
+    return {
+        "ok": True, "slug": slug, "id": mid, "title": m.get("title", ""),
+        "has_diff": True, "n_versions": len(vers),
+        "v_a": va_num, "v_b": vb_num,
+        "what_changed": str(vb.get("what_changed") or ""),
+        "param_diffs": param_diffs,
+        "changed_count": sum(1 for x in param_diffs if x["status"] != "unchanged"),
+        "step_diffs": {
+            "added": [s for s in steps_b if s not in set_a],
+            "removed": [s for s in steps_a if s not in set_b],
+        },
+        "observes_by_version": obs_summary,
+    }
+
+
+def patent_guard(slug: str, stage: str = "", root=None) -> list[dict]:
+    """投稿/公开前的自研方法专利新颖性守卫（只做可复算时间线与定量缺口提醒）。"""
+    st = state(slug, root=root)
+    alerts: list[dict] = []
+    hot_stage = str(stage or "").strip().lower() in ("execute", "submission", "submit")
+    for mid in sorted(st["methods"]):
+        m = st["methods"][mid]
+        if m.get("origin") not in ("own", "adapted"):
+            continue
+        pv = patent_view(slug, mid, root=root)
+        own = pv.get("own_params") or []
+        if not own:
+            continue
+        if not pv.get("first_public"):
+            alerts.append({
+                "id": mid, "title": m.get("title", mid),
+                "severity": "high" if hot_stage else "medium",
+                "code": "patent_novelty_unprotected",
+                "own_count": len(own),
+                "has_patent_record": bool(m.get("patent")),
+                "verdict": pv.get("verdict"),
+                "message": (
+                    f"方法 {mid}（{m.get('title', mid)}）包含 {len(own)} 条自有参数，"
+                    "但尚未填写首次公开日期（first_public）。"
+                    "发表论文或会议摘要公开前请先核查专利交底与首次公开日期，避免自毁新颖性。"
+                ),
+            })
+        soft = pv.get("soft_params") or []
+        if soft:
+            names = "、".join(str(p.get("name") or "?") for p in soft[:4])
+            alerts.append({
+                "id": mid, "title": m.get("title", mid),
+                "severity": "medium",
+                "code": "patent_soft_params",
+                "own_count": len(own),
+                "verdict": pv.get("verdict"),
+                "message": (
+                    f"方法 {mid} 有 {len(soft)} 条自有参数仅为定性描述（{names}），"
+                    "建议补成定量数值范围后再评估专利权利要求。"
+                ),
+            })
+    return alerts
+
+
 # ── 渲染 ────────────────────────────────────────────────────
 def _fmt_params(ps: list) -> str:
     if not ps:

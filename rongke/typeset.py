@@ -138,14 +138,19 @@ DOCX_NAME = "论文.docx"
 TEX_NAME = "论文.tex"
 
 _RE_MD_HEAD = re.compile(r"^[ \t]{0,3}(#{1,4})[ \t]+(.+?)[ \t]*$", re.M)
-_RE_REFS = re.compile(r"^[ \t]{0,3}#{1,4}[ \t]*参考文献[ \t]*$", re.M)
+_RE_REFS = re.compile(r"^[ \t]{0,3}#{1,4}[ \t]*参考文献(?=[ \t（(:：]|$).*$", re.M)
 _RE_IMG = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 _RE_CAPTION = re.compile(r"^[ \t]{0,3}(?:\*\*)?(图|表)[ \t]*(\d+)[ \t]*[　\s:：、.．]", re.M)
-_RE_REF_ENTRY = re.compile(r"^[ \t]{0,3}(?:\[(\d+)\]|〔(\d+)〕)\s*(.+)$", re.M)
+_RE_REF_ENTRY = re.compile(r"^[ \t]{0,3}(?:[\[［〔]\s*(\d+)\s*[\]］〕]\s*|(\d{1,3})\s*[.)）、]\s+(?!\d))(.+)$", re.M)
 _RE_TABLE_ROW = re.compile(r"^[ \t]{0,3}\|.+\|[ \t]*$")
 #: 标题里模型自己写的编号（`## 1 引言`）。拆块时分离出来交给工具统一算，
 #: 否则「1　1 引言」会重复编号；原值存 n_hint，不丢信息。
 _RE_HEAD_NUM = re.compile(r"^\s*(\d+(?:\.\d+)*)\s*[、.．:：]?\s*(.+)$")
+_UNNUMBERED_H1 = frozenset({
+    "引言", "绪论", "前言", "导言", "摘要", "abstract",
+    "参考文献", "references", "致谢", "acknowledgments", "acknowledgements",
+    "附录", "appendix",
+})
 
 
 class TypesetError(ValueError):
@@ -169,7 +174,7 @@ def _blocks_from_spec(raw) -> list[dict]:
                 "本后端不会把它假装排成别的样式。")
         item = {"id": str(b.get("id") or f"b{i}"), "role": role,
                 "text": str(b.get("text") or "").strip()}
-        for k in ("level", "src", "caption", "n", "n_hint"):
+        for k in ("level", "src", "caption", "n", "n_hint", "unnumbered"):
             if b.get(k) is not None:
                 item[k] = b[k]
         if role in ("figure", "table") and not item["text"] and not item.get("src"):
@@ -346,7 +351,7 @@ def expand_figures(md_text: str, root: "Path | str") -> tuple[str, list[dict]]:
 def parse_markdown(text: str, style: str = "journal-cn") -> dict:
     """把荣珂产出的现成 .md 稿件**确定性**拆成 blocks（AI 不必重写内容）。
 
-    ⚠️ 只做结构映射，**不改一个字**：体例问题交给 `manuscript_fix`，
+    ⚠️ 只做结构映射，**不改一个字**：体例问题交给 `paper_studio(op='fix_md')`，
     这里不删过程说明、不去零号章 —— 排版工具不该偷偷改稿。
     """
     t = str(text or "")
@@ -369,23 +374,30 @@ def parse_markdown(text: str, style: str = "journal-cn") -> dict:
     while i < len(lines):
         ln = lines[i]
         s = ln.strip()
-        if i >= refs_at:
-            in_refs = True
         if not s:
             i += 1
             continue
-        if in_refs:
-            me = _RE_REF_ENTRY.match(ln)
-            if me:
-                n = int(me.group(1) or me.group(2))
-                add("ref_entry", me.group(3).strip(), n=n)
-                ref_n = max(ref_n, n)
-            elif not s.startswith("#"):
-                # 文献表里的非编号行（过程说明等）照实保留为 note，
-                # 由质量门报 PROCESS_NOTE_IN_REFS，不在这里替模型删。
-                add("note", s)
+        if not in_refs and i == refs_at:
+            in_refs = True
+            add("heading", "参考文献", level=1, unnumbered=True)
             i += 1
             continue
+        if in_refs:
+            hm_post = _RE_MD_HEAD.match(ln)
+            if hm_post:
+                in_refs = False
+            else:
+                me = _RE_REF_ENTRY.match(ln)
+                if me:
+                    n = int(me.group(1) or me.group(2))
+                    add("ref_entry", me.group(3).strip(), n=n)
+                    ref_n = max(ref_n, n)
+                elif not s.startswith("#"):
+                    # 文献表里的非编号行（过程说明等）照实保留为 note，
+                    # 由质量门报 PROCESS_NOTE_IN_REFS，不在这里替模型删。
+                    add("note", s)
+                i += 1
+                continue
 
         hm = _RE_MD_HEAD.match(ln)
         if hm:
@@ -402,13 +414,24 @@ def parse_markdown(text: str, style: str = "journal-cn") -> dict:
                     add("heading", hn.group(2).strip(), level=lv,
                         n_hint=hn.group(1))
                 else:
-                    add("heading", head, level=lv)
+                    kw = {"level": lv}
+                    if lv == 1 and head.rstrip(":：").strip().lower() in _UNNUMBERED_H1:
+                        kw["unnumbered"] = True
+                    add("heading", head, **kw)
             i += 1
             continue
-        # 真 LLM A/B 的 A4 原稿写 `**摘要：**` / `**关键词：**`：
+        # 真 LLM A/B 的 A4 原稿写 `**摘要：**` / `**关键词：**` / `作者：` / `单位：`：
         # 加粗是呈现层标记，结构识别不该被它挡住 —— 否则星号裸露在
         # 成品里，且摘要/关键词退化成普通段落、丢掉体例样式。
         bare = s.replace("**", "").strip()
+        if bare.startswith(("作者：", "作者:")):
+            add("authors", bare.split("：", 1)[-1].split(":", 1)[-1])
+            i += 1
+            continue
+        if bare.startswith(("单位：", "单位:", "作者单位：", "作者单位:", "机构：", "机构:")):
+            add("affiliation", bare.split("：", 1)[-1].split(":", 1)[-1])
+            i += 1
+            continue
         if bare.startswith("摘要：") or bare.startswith("摘要:"):
             add("abstract", bare.split("：", 1)[-1].split(":", 1)[-1])
             i += 1
@@ -419,7 +442,16 @@ def parse_markdown(text: str, style: str = "journal-cn") -> dict:
             continue
         im = _RE_IMG.search(s)
         if im:
+            pre = s[:im.start()].strip()
+            post = s[im.end():].strip()
+            if pre:
+                add("paragraph", pre)
             add("figure", im.group(1), src=im.group(2).strip())
+            if post:
+                if _RE_CAPTION.match(post):
+                    add("caption", post)
+                else:
+                    add("paragraph", post)
             i += 1
             continue
         if _RE_CAPTION.match(ln):
@@ -439,14 +471,17 @@ def parse_markdown(text: str, style: str = "journal-cn") -> dict:
         while i < len(lines) and lines[i].strip() and not (
                 _RE_MD_HEAD.match(lines[i]) or _RE_IMG.search(lines[i])
                 or _RE_CAPTION.match(lines[i]) or _RE_TABLE_ROW.match(lines[i])
-                or lines[i].strip().startswith(("摘要：", "关键词："))):
+                or lines[i].strip().replace("**", "").startswith(
+                    ("摘要：", "摘要:", "关键词：", "关键词:", "作者：", "作者:", "单位：", "单位:", "作者单位：", "机构："))):
             buf.append(lines[i].strip())
             i += 1
         add("paragraph", "".join(buf))
 
-    return validate({"style": style,
-                     "meta": {"title": next(
-                         (b["text"] for b in blocks if b["role"] == "title"), "")},
+    meta = {
+        rk: next((b["text"] for b in blocks if b["role"] == rk), "")
+        for rk in ("title", "authors", "affiliation", "abstract", "keywords")
+    }
+    return validate({"style": style, "meta": meta,
                      "blocks": blocks, "source": "markdown"})
 
 
@@ -512,14 +547,24 @@ def reconstruct_markdown(spec: dict) -> str:
         role, text = b["role"], b["text"]
         if role == "title":
             lines.append(f"# {text}")
+        elif role == "authors":
+            lines.append(f"作者：{text}")
+        elif role == "affiliation":
+            lines.append(f"单位：{text}")
         elif role == "abstract":
             lines.append(f"摘要：{text}")
         elif role == "keywords":
             lines.append(f"关键词：{text}")
         elif role == "heading":
             marks = "#" * min(3, int(b.get("level") or 1) + 1)
-            hint = str(b.get("n_hint") or "").strip()
-            lines.append(f"{marks} {hint + ' ' if hint else ''}{text}")
+            if text.strip().lower() in ("参考文献", "references"):
+                refs_started = True
+                lines.append(f"{marks} {text}")
+            elif b.get("unnumbered"):
+                lines.append(f"{marks} {text}")
+            else:
+                hint = str(b.get("n_hint") or "").strip()
+                lines.append(f"{marks} {hint + ' ' if hint else ''}{text}")
         elif role == "figure":
             lines.append(f"![{text}]({b.get('src') or ''})")
         elif role == "ref_entry":
@@ -552,7 +597,7 @@ def number_headings(blocks: list[dict], enabled: bool = True) -> list[dict]:
     for b in blocks:
         item = dict(b)
         item["text_rendered"] = b["text"]
-        if b["role"] == "heading" and enabled:
+        if b["role"] == "heading" and enabled and not b.get("unnumbered"):
             lv = min(3, int(b.get("level") or 1))
             if lv == 1:
                 c1 += 1
@@ -719,10 +764,12 @@ p {{ margin:0 0 .55em; text-align:justify; orphans:2; widows:2; }}
 .r-figure {{ text-align:center; margin:.85em 0 .5em; break-inside:avoid; }}
 .r-figure img {{ max-width:100%; width:{fig_w}; height:auto; border:0; }}
 .r-figure.wide img {{ width:100%; }}
-.r-table {{ font-size:{f['body']}pt; width:100%; border-collapse:collapse;
-  break-inside:avoid; margin:.5em 0; }}
-.r-table td,.r-table th {{ border:1px solid var(--rule); padding:3px 6px; }}
-.r-table tr:first-child {{ background:rgba(178,58,46,.07); }}
+.r-table {{ font-size:{f['caption']}pt; width:100%; border-collapse:collapse;
+  border-top:1.5pt solid var(--ink); border-bottom:1.5pt solid var(--ink);
+  break-inside:avoid; margin:.6em 0; }}
+.r-table th {{ border:0; border-bottom:.75pt solid var(--ink); padding:4px 6px;
+  font-weight:700; text-align:left; background:transparent; }}
+.r-table td {{ border:0; border-bottom:.3pt solid rgba(0,0,0,.08); padding:3px 6px; }}
 .r-ref_entry {{ font-size:{f['ref']}pt; line-height:{st['line_height']};
   text-indent:-2em; padding-left:2em; }}
 .r-note {{ font-size:{f['note']}pt; color:var(--axis); text-indent:0; }}
@@ -763,8 +810,13 @@ p {{ margin:0 0 .55em; text-align:justify; orphans:2; widows:2; }}
             cells = [[c.strip() for c in r.strip("|").split("|")] for r in rows]
             cells = [c for c in cells if not all(re.fullmatch(r":?-{2,}:?", x or "")
                                                 for x in c)]
-            tb = "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in r)
-                         + "</tr>" for r in cells)
+            if cells:
+                th_row = "<tr>" + "".join(f"<th>{html.escape(c)}</th>" for c in cells[0]) + "</tr>"
+                tb_rows = "".join("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in r)
+                                  + "</tr>" for r in cells[1:])
+                tb = f"<thead>{th_row}</thead><tbody>{tb_rows}</tbody>"
+            else:
+                tb = ""
             parts.append(f'<table class="r-table" id="{b["id"]}">{tb}</table>')
         elif role == "heading":
             lv = min(3, int(b.get("level") or 1))
@@ -775,7 +827,7 @@ p {{ margin:0 0 .55em; text-align:justify; orphans:2; widows:2; }}
         elif role == "ref_entry":
             n = b.get("n") or ""
             parts.append(f'<p class="r-ref_entry" id="{b["id"]}">'
-                         f'［{n}］{txt}</p>')
+                         f'[{n}] {txt}</p>')
         else:
             line = f'<p class="r-{role}" id="{b["id"]}">{txt}</p>'
             (front if role in front_roles else parts).append(line)
@@ -922,7 +974,8 @@ def put(role, text, level=None):
         pf.first_line_indent = Pt(-float(F["ref"]) * 2)
     return p
 
-for b in spec["blocks"]:
+blks = spec["blocks"]
+for bi, b in enumerate(blks):
     role = b["role"]
     text = b.get("text_rendered") or b.get("text") or ""
     if role == "figure":
@@ -941,7 +994,9 @@ for b in spec["blocks"]:
                             % (b.get("id"), src or "(未给)"))
             p.add_run("[图位] " + text)
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        if text:
+        has_adj_cap = ((bi > 0 and blks[bi - 1].get("role") == "caption")
+                       or (bi + 1 < len(blks) and blks[bi + 1].get("role") == "caption"))
+        if text and not has_adj_cap:
             put("caption", text)
     elif role == "table":
         rows = [r for r in text.splitlines() if r.strip().startswith("|")]
@@ -955,7 +1010,11 @@ for b in spec["blocks"]:
                 warnings.append("表格边框样式不可用：%s" % type(ie).__name__)
             for ri, row in enumerate(cells):
                 for ci, val in enumerate(row):
-                    t.cell(ri, ci).text = val
+                    cp = t.cell(ri, ci).paragraphs[0]
+                    cp.text = ""
+                    rr = set_font(cp.add_run(val), F["caption"], "table")
+                    if ri == 0:
+                        rr.font.bold = True
     elif role == "ref_entry":
         put(role, "[%s] %s" % (b.get("n") or "", text))
     elif role in ("heading", "title", "authors", "affiliation", "abstract",
@@ -1035,9 +1094,14 @@ def export_docx(spec: dict, out: "str | Path" = DOCX_NAME,
                        if n.startswith("word/header") and n.endswith(".xml")]
     except Exception as e:                                    # noqa: BLE001
         return {"ok": False, "error": f"导出后读不回 docx：{type(e).__name__}: {e}"}
-    missing = [b["id"] for b in sp["blocks"]
-               if any(frag[:12] not in doc
-                      for frag in _expected_fragments(b))]
+    def _has_adj_caption(lst, idx):
+        return ((idx > 0 and lst[idx - 1].get("role") == "caption")
+                or (idx + 1 < len(lst) and lst[idx + 1].get("role") == "caption"))
+
+    missing = [b["id"] for bi, b in enumerate(sp["blocks"])
+               if not (b["role"] == "figure" and _has_adj_caption(sp["blocks"], bi))
+               and any(frag[:12] not in doc
+                       for frag in _expected_fragments(b))]
     has_table = any(b["role"] == "table" for b in blocks)
     docx_checks = {
         "every_block_text_present": not missing,
@@ -1090,7 +1154,10 @@ def export_tex(spec: dict, out: "str | Path" = TEX_NAME) -> dict:
     if st["columns"] == 2:
         lines.insert(-2, "\\usepackage{multicol}")
     blocks = order_blocks(sp["blocks"], st)   # 编号交给 LaTeX 的 \\section
-    for b in blocks:
+    consumed_caps: set[int] = set()
+    for bi, b in enumerate(blocks):
+        if bi in consumed_caps:
+            continue
         role, txt = b["role"], b["text"]
         esc = (txt.replace("\\", r"\textbackslash{}")
                .replace("&", r"\&").replace("%", r"\%")
@@ -1098,18 +1165,32 @@ def export_tex(spec: dict, out: "str | Path" = TEX_NAME) -> dict:
         if role == "heading":
             lv = int(b.get("level") or 1)
             cmd = {1: "section", 2: "subsection", 3: "subsubsection"}[min(3, lv)]
-            lines.append(f"\\{cmd}{{{esc}}}")
+            star = "*" if b.get("unnumbered") else ""
+            lines.append(f"\\{cmd}{star}{{{esc}}}")
+        elif role in ("authors",):
+            lines.append(f"\\author{{{esc}}}")
+        elif role == "affiliation":
+            lines.append(f"% [单位] {esc}")
         elif role in ("abstract", "keywords"):
             lines.append(f"\\noindent\\textbf{{{role}:}} {esc}\\\\")
         elif role == "figure":
             src = str(b.get("src") or "")
+            cap_txt = txt
+            if bi + 1 < len(blocks) and blocks[bi + 1]["role"] == "caption":
+                cap_txt = blocks[bi + 1]["text"]
+                consumed_caps.add(bi + 1)
+            elif bi > 0 and blocks[bi - 1]["role"] == "caption":
+                cap_txt = blocks[bi - 1]["text"]
+            cap_esc = (cap_txt.replace("\\", r"\textbackslash{}")
+                       .replace("&", r"\&").replace("%", r"\%")
+                       .replace("_", r"\_").replace("#", r"\#"))
             if src:
-                cap = f"\\caption{{{esc}}}" if txt else ""
+                cap = f"\\caption{{{cap_esc}}}" if cap_esc else ""
                 lines.append(f"\\begin{{figure}}[htbp]\\centering"
                              f"\\includegraphics[width=0.8\\linewidth]{{{src}}}"
                              f"{cap}\\end{{figure}}")
             else:
-                lines.append(f"% [图位] {esc}")
+                lines.append(f"% [图位] {cap_esc or esc}")
         elif role == "table":
             # 每个单元格都落进 .tex（注释形态），导出后逐单元格读回。
             for frag in _expected_fragments(b):
@@ -1124,9 +1205,13 @@ def export_tex(spec: dict, out: "str | Path" = TEX_NAME) -> dict:
     p.write_text("\n".join(x for x in lines if x) + "\n", encoding="utf-8",
                  newline="\n")
     back = p.read_text(encoding="utf-8")
-    missing = [b["id"] for b in sp["blocks"]
-               if any(frag[:12] not in back
-                      for frag in _expected_fragments(b))]
+    def _has_adj_cap_tex(lst, idx):
+        return ((idx > 0 and lst[idx - 1].get("role") == "caption")
+                or (idx + 1 < len(lst) and lst[idx + 1].get("role") == "caption"))
+    missing = [b["id"] for bi, b in enumerate(sp["blocks"])
+               if not (b["role"] == "figure" and _has_adj_cap_tex(sp["blocks"], bi))
+               and any(frag[:12] not in back
+                       for frag in _expected_fragments(b))]
     tex_checks = {
         "every_block_text_present": not missing,
         "cjk_class_declared": "ctexart" in back and "SimSun" in back,
@@ -1255,7 +1340,7 @@ def format_next(quality: dict, render_rep: dict) -> str:
            "不要手改 HTML/CSS 字节。"]
     if quality["fix_before_delivery"]:
         out += ["", "⛔ 交付前建议修：" + "、".join(quality["fix_before_delivery"]) + "。",
-                "稿面/体例问题回写作链修（writing.lint / manuscript_fix），"
+                "稿面/体例问题回写作链修（writing.lint / paper_studio），"
                 "图表落位用 visual_place，修完再排一次。"]
     if quality["not_auditable"]:
         out += ["", "⚠️ 审不了（**不等于通过**）："

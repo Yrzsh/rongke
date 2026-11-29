@@ -6,17 +6,30 @@
                  outlineDraft:null, outlineSyncInfo:null,
                  labProg:null, advisorDetail:null,
                  ecosystem:null, ecoSeq:0,
-                 docEditOpen:false, docMode:{plan:'append', reading:'append', evidence:'append'},
+                 docEditOpen:false, docRaw:false, docMode:{plan:'append', reading:'append', evidence:'append'},
                  docDrafts:{plan:'', reading:'', evidence:''}, docVerifyMsg:'',
                  critiqueText:'', critiqueMode:'review',
                  slug:'', topics:[], library:null, candidates:null,
                  seq:0, libSeq:0, docSeq:0, blockerSeq:0, advSeq:0, busy:false, error:'', notice:''};
+  let lastPaintedTab = 'overview';
+  const STAGE_CN = {ideate:'构思评估', design:'研究设计', evidence:'文献与证据', execute:'实验与写作', submission:'投稿与回复'};
   const q = s => document.querySelector(s);
   const text = v => String(v == null ? '' : v);
   const html = v => text(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   const live = () => typeof LIVE !== 'undefined' && !!LIVE;
   const enabled = () => typeof MENTOR !== 'undefined' && !!MENTOR;
   const current = () => state.topics.find(t => t.slug === state.slug) || null;
+  function toastMsg(msg, tone) { if (typeof window.rkToast === 'function') window.rkToast(msg, tone || 'ok'); }
+  function syncHub() {
+    if (typeof window.refreshRkHub === 'function') window.refreshRkHub();
+  }
+  function renderRichDoc(rawText) {
+    const cleaned = text(rawText).replace(/<!--\s*RONGKE_LAB_EVIDENCE_SYNC_(?:START|END)\s*-->/g, '').trim();
+    if (!state.docRaw && typeof md === 'function') {
+      return '<div class="rk-mdview mw-doc">' + md(cleaned || rawText) + '</div>';
+    }
+    return '<pre class="mw-doc">' + html(rawText) + '</pre>';
+  }
   function error(e) { return '<div class="mw-error">'+html(e && e.message || e)+'</div>'; }
   async function post(body) { return api('/api/topic', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); }
 
@@ -135,10 +148,14 @@
     }catch(e){ if(seq===state.advSeq){ state.advisorDetail={error:e.message}; paint(); } }
   }
   async function loadLibrary() {
-    const slug=state.slug,seq=++state.libSeq;state.library=null;paint();
+    const slug=state.slug,seq=++state.libSeq;state.library=null;
+    if(state.tab==='library') paint();
     try{const d=await api('/api/topic/library?slug='+encodeURIComponent(slug));
-      if(seq===state.libSeq&&state.slug===slug){state.library=d;paint();}
-    }catch(e){if(seq===state.libSeq&&state.slug===slug){state.library={error:e.message};paint();}}
+      if(seq===state.libSeq&&state.slug===slug){
+        state.library=d;
+        if(state.tab==='library'||canRepaintQuietly()) paint();
+      }
+    }catch(e){if(seq===state.libSeq&&state.slug===slug){state.library={error:e.message};if(state.tab==='library'||canRepaintQuietly()) paint();}}
   }
   async function findDocs() {
     const input=q('#mwFind'),seq=++state.seq,slug=state.slug;
@@ -150,8 +167,18 @@
   async function action(body) {
     if(state.busy||live())return;
     state.busy=true;state.error='';
-    try{const d=await post(body);if(d.error)throw new Error(d.error);state.slug=body.slug||state.slug;await load(state.slug,true);await loadLibrary();}
-    catch(e){state.error=e.message;}finally{state.busy=false;paint();}
+    try{
+      const d=await post(body);if(d.error)throw new Error(d.error);
+      state.slug=body.slug||state.slug;
+      await load(state.slug,true);
+      await loadLibrary();
+      if(body.action==='use') toastMsg('已切换到课题「'+((current()&&current().title)||state.slug)+'」');
+      else if(body.action==='update') toastMsg('课题与工作阶段已保存');
+      else if(body.action==='link') toastMsg('已将文献关联到当前课题');
+      else if(body.action==='unlink') toastMsg('已解除文献关联');
+      syncHub();
+    }
+    catch(e){state.error=e.message;toastMsg(e.message,'err');}finally{state.busy=false;paint();}
   }
   async function save() {
     if(live()){state.error='任务运行中，不能切换或修改课题。';paint();return;}
@@ -165,9 +192,10 @@
       next_step:q('#mwNext')?q('#mwNext').value:undefined,
       action:exists?'update':'use'});
   }
-  function launchAdvisorChat(promptText, useAnswerMode) {
+  function launchAdvisorChat(promptText, useAnswerMode, presetId) {
     if(typeof setMentor==='function') setMentor(true);
     if(useAnswerMode && typeof setMode==='function') setMode('answer');
+    if(typeof window.setPreset==='function') window.setPreset(presetId||'', presetId?'课题组导师台':'');
     const goal=q('#goal');
     if(goal){ goal.value=promptText; if(typeof autoGrow==='function') autoGrow(); }
     if(typeof goView==='function') goView('chat');
@@ -186,11 +214,14 @@
   function ecoActionLabel(act) {
     const map={
       plan_to_lab:'一键推入实验台',
+      audit_plan:'前往实验方案体检',
+      open_critique_gm:'进入组会预演',
       edit_outline:'去新建/编辑大纲',
       open_outline:'查看开题大纲',
       open_lab:'前往实验台',
       open_methods:'去方法与专利',
       open_blockers:'处理卡点',
+      sync_evidence:'一键同步到证据表',
       open_plan:'编辑研究计划',
       open_reading:'打开阅读台账',
       open_evidence:'打开证据表',
@@ -224,15 +255,31 @@
     const libN=tObj.library_count!=null?Number(tObj.library_count):(Array.isArray(tObj.library)?tObj.library.length:((t&&t.library)||[]).length);
     const advRaw=eco.advisor;
     const advCount=Array.isArray(advRaw)?advRaw.length:Number((advRaw&&advRaw.count!=null)?advRaw.count:((advRaw&&advRaw.advisors&&advRaw.advisors.length)||0));
+    const rdn=eco.readiness||{};
+    const rdnActMap={experiment:'audit_plan', group_meeting:'open_critique_gm', manuscript:'open_outline'};
+    const rdnCards=['experiment','group_meeting','manuscript'].filter(k=>rdn[k]).map(k=>{
+      const r=rdn[k];
+      const sc=Math.max(0,Math.min(100,Math.round(Number(r.score||0))));
+      const tone=r.ok?'ok':(sc>=60?'warn':'err');
+      const hint=(Array.isArray(r.blockers)&&r.blockers.length)?r.blockers[0]:'✓ 当前环节已就绪';
+      return '<button type="button" class="mw-eco-pill mw-rdn-card" data-tone="'+tone+'" data-mw-eco-action="'+(rdnActMap[k]||'open_lab')+'" data-mw-eco-kind="'+k+'" title="点击前往对应工作区">'+
+        '<span class="mw-rdn-top"><b>'+html(r.label)+'</b><span class="mw-rdn-score">'+sc+'<em>/100</em></span></span>'+
+        '<span class="mw-rdn-bar"><i style="width:'+sc+'%"></i></span>'+
+        '<span class="mw-rdn-hint">'+html(hint)+'</span>'+
+      '</button>';
+    });
+    const pa=eco.plan_audit||{};
+    const patAlerts=Array.isArray(eco.patent_alerts)?eco.patent_alerts:[];
 
     const pills=[
-      '<span class="mw-eco-pill" data-tone="'+(hasOl?(olStarved?'warn':'ok'):'warn')+'"><b>开题大纲</b> '+(hasOl?(olSecs+' 节'+(olStarved?' · 缺数 '+olStarved:'')):'未建')+'</span>',
-      '<span class="mw-eco-pill" data-tone="'+((lpCounts.overdue||lpCounts.overdue_total)?'err':(lpPct>=80?'ok':''))+'"><b>实验进度</b> '+html(lpPct)+'%（'+(lpCounts.experiments_done||0)+'/'+(lpCounts.experiments_total||0)+'）</span>',
-      '<span class="mw-eco-pill" data-tone="'+(checkFirstN?'warn':(worthN?'ok':''))+'"><b>方法与专利</b> '+mCount+' 项'+(worthN?' · 可问代理人 '+worthN:(checkFirstN?' · 待补 '+checkFirstN:''))+'</span>',
-      '<span class="mw-eco-pill"><b>台账文档</b> '+docDone+'/3 · 文献 '+libN+' 篇</span>',
-      '<span class="mw-eco-pill" data-tone="'+(openBlk?'warn':'ok')+'"><b>未解卡点</b> '+openBlk+'</span>',
-      '<span class="mw-eco-pill"><b>导师模型</b> '+advCount+' 个</span>',
-    ];
+      '<button type="button" class="mw-eco-pill mw-eco-pill-btn" data-mw-eco-action="'+(hasOl?'open_outline':'edit_outline')+'" data-tone="'+(hasOl?(olStarved?'warn':'ok'):'warn')+'"><b>开题大纲</b> '+(hasOl?(olSecs+' 节'+(olStarved?' · 缺数 '+olStarved:'')):'未建')+'</button>',
+      '<button type="button" class="mw-eco-pill mw-eco-pill-btn" data-mw-eco-action="open_lab" data-tone="'+((lpCounts.overdue||lpCounts.overdue_total)?'err':(lpPct>=80?'ok':''))+'"><b>实验进度</b> '+html(lpPct)+'%（'+(lpCounts.experiments_done||0)+'/'+(lpCounts.experiments_total||0)+'）</button>',
+      (pa.exists?'<button type="button" class="mw-eco-pill mw-eco-pill-btn" data-mw-eco-action="audit_plan" data-tone="'+(pa.ready?'ok':(pa.p0_count?'err':'warn'))+'"><b>方案体检</b> '+html(pa.score)+'分</button>':''),
+      '<button type="button" class="mw-eco-pill mw-eco-pill-btn" data-mw-eco-action="open_methods" data-tone="'+(patAlerts.some(a=>a.severity==='high')?'err':(checkFirstN?'warn':(worthN?'ok':'')))+'"><b>方法与专利</b> '+mCount+' 项'+(worthN?' · 可问代理人 '+worthN:(checkFirstN?' · 待补 '+checkFirstN:''))+'</button>',
+      '<button type="button" class="mw-eco-pill mw-eco-pill-btn" data-mw-eco-action="open_plan"><b>台账文档</b> '+docDone+'/3 · 文献 '+libN+' 篇</button>',
+      '<button type="button" class="mw-eco-pill mw-eco-pill-btn" data-mw-eco-action="open_blockers" data-tone="'+(openBlk?'warn':'ok')+'"><b>未解卡点</b> '+openBlk+'</button>',
+      '<button type="button" class="mw-eco-pill mw-eco-pill-btn" data-mw-eco-action="open_advisor"><b>导师模型</b> '+advCount+' 个</button>',
+    ].filter(Boolean);
     const steps=Array.isArray(eco.next_steps)?eco.next_steps:[];
     const stepsHtml=steps.length
       ? '<div class="mw-eco-steps">'+steps.map(s=>{
@@ -246,7 +293,8 @@
           '</button>';
         }).join('')+'</div>'
       : '<div class="mw-eco-steps"><span class="tag" data-tone="success">✔ 360° 课题生态各环节均已就绪</span></div>';
-    return '<div class="mw-eco-metrics">'+pills.join('')+'</div>'+stepsHtml;
+    return (rdnCards.length?'<div class="mw-rdn-grid">'+rdnCards.join('')+'</div>':'')+
+      '<div class="mw-eco-metrics">'+pills.join('')+'</div>'+stepsHtml;
   }
   function updateEcoStripInPlace() {
     const el=q('#mwEcoStrip'), t=current();
@@ -276,11 +324,28 @@
       }
       return;
     }
-    if(act==='open_lab'){
+    if(act==='open_lab'||act==='audit_plan'){
       if(typeof goView==='function') goView('lab');
       if(window.RongkeLab && typeof window.RongkeLab.showTab==='function'){
         window.RongkeLab.showTab('plan', state.slug);
       }
+      return;
+    }
+    if(act==='open_critique_gm'){ state.critiqueMode='group'; switchTab('critique'); return; }
+    if(act==='sync_evidence'){
+      if(live()||state.busy) return;
+      state.busy=true; state.error=''; state.notice=''; paint();
+      try{
+        const res=await api('/api/topic/ecosystem',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'sync_evidence', slug:state.slug})});
+        if(res.ok===false||res.error) throw new Error(res.error||'同步 EVIDENCE.md 失败');
+        state.notice='已将实测定量均值与方法参数同步进 EVIDENCE.md（verified='+Boolean(res.verified)+'）。';
+        toastMsg('已同步实测证据到 EVIDENCE.md');
+        syncHub();
+        const t=current(); if(t&&t.docs) t.docs.evidence=true;
+        await Promise.all([loadEcosystem(), loadDoc('evidence', 0)]);
+      }catch(e){ state.error=e.message; toastMsg(e.message,'err'); }
+      finally{ state.busy=false; paint(); }
       return;
     }
     if(act==='open_blockers'||kind==='blocker'){ switchTab('blockers'); return; }
@@ -332,8 +397,7 @@
     return progBanner+'<div class="mw-topic-form"><label>课题标识<input id="mwSlug" maxlength="48" value="'+html(state.slug)+'" '+(t?'readonly':'')+'></label>'+
       '<label>课题名称<input id="mwTitle" maxlength="160" value="'+html(t&&t.title)+'"></label>'+
       '<label>研究问题<textarea id="mwQuestion" rows="4" maxlength="1200">'+html(t&&t.question)+'</textarea></label>'+
-      workflow+actions+
-      (t?'<p class="mw-question">'+html(t.question||'还没有写研究问题。')+'</p>':'');
+      workflow+actions;
   }
   function libraryBody() {
     if(!state.slug)return '<div class="mw-empty">先选择课题。</div>';
@@ -365,10 +429,16 @@
     const total=Number(d.total_chars)||text(d.text).length,off=Number(d.offset)||0;
     const mode=state.docMode[doc]||'append';
     const draft=text(state.docDrafts[doc]);
+    const emptyTxt=(d.empty||!text(d.text));
     let h='<div class="mw-doc-head"><div class="mw-doc-meta"><b>'+html(DOC_TITLE[doc]||doc)+'</b>'+
       '<span>'+(d.empty?'尚未写入':(total+' 字'))+'</span>'+
       (state.docVerifyMsg?'<span class="mw-verified-badge">'+html(state.docVerifyMsg)+'</span>':'')+
-      '</div><button type="button" class="mini" id="mwDocToggleEdit">'+(state.docEditOpen?'收起编辑':'编辑 / 追加内容')+'</button></div>';
+      '</div><div class="mw-doc-tools">'+
+        (!emptyTxt?'<button type="button" class="mini" data-mw-toggle-raw="1">'+(state.docRaw?'排版预览':'源码')+'</button>':'')+
+        (!emptyTxt?'<button type="button" class="mini" data-mw-copy-doc="'+doc+'">复制</button>':'')+
+        (!emptyTxt?'<button type="button" class="mini" data-mw-desk-doc="'+doc+'">右栏展开</button>':'')+
+        '<button type="button" class="mini" id="mwDocToggleEdit">'+(state.docEditOpen?'收起编辑':'编辑 / 追加内容')+'</button>'+
+      '</div></div>';
     if(state.docEditOpen){
       h+='<div class="mw-doc-editor">'+
         '<div class="mw-doc-tools">'+
@@ -386,8 +456,8 @@
           '<span class="mw-note">写入后将自动读回核验并刷新文档窗口。</span>'+
         '</div></div>';
     }
-    if(d.empty||!text(d.text)) return h+'<div class="mw-empty">这份台账还是空的，导师任务会逐步沉淀到这里，或点击上方「编辑 / 追加内容」立即录入。</div>';
-    return h+'<pre class="mw-doc">'+html(d.text)+'</pre>'+(total>text(d.text).length?'<div class="mw-page"><button class="mini" data-mw-earlier="'+doc+'" '+(off<=0?'disabled':'')+'>上一段</button><span>'+(off+1)+'–'+(off+text(d.text).length)+' / '+total+' 字</span><button class="mini" data-mw-more="'+doc+'" '+(!d.truncated?'disabled':'')+'>下一段</button></div>':'');
+    if(emptyTxt) return h+'<div class="mw-empty">这份台账还是空的，导师任务会逐步沉淀到这里，或点击上方「编辑 / 追加内容」立即录入。</div>';
+    return h+renderRichDoc(d.text)+(total>text(d.text).length?'<div class="mw-page"><button class="mini" data-mw-earlier="'+doc+'" '+(off<=0?'disabled':'')+'>上一段</button><span>'+(off+1)+'–'+(off+text(d.text).length)+' / '+total+' 字</span><button class="mini" data-mw-more="'+doc+'" '+(!d.truncated?'disabled':'')+'>下一段</button></div>':'');
   }
 
   function cloneOutline(ol) {
@@ -606,6 +676,10 @@
     h+='<button type="button" class="mini" id="mwOutGoLab">前往实验台查看</button>';
     h+='<button type="button" class="mini" id="mwOutEditToggle">'+(state.outlineEditOpen?'收起大纲编辑器':'编辑 / 新建开题大纲')+'</button>';
     h+='<button type="button" class="mini" id="mwGenOutline">'+(o.exists?'请导师审阅并完善大纲':'请导师一起拟定开题大纲')+'</button>';
+    if(o.exists && o.md){
+      h+='<button type="button" class="mini" data-mw-toggle-raw="1">'+(state.docRaw?'排版预览':'源码')+'</button>';
+      h+='<button type="button" class="mini" data-mw-desk-doc="outline">右栏展开</button>';
+    }
     h+='</div>';
 
     if(state.outlineSyncInfo){
@@ -640,7 +714,7 @@
       h+='<div class="mw-note">四类章节缺失提醒：'+missKinds.map(m=>html(m.label||m.kind)).join('、')+'</div>';
     }
     h+='</div>';
-    h+='<pre class="mw-doc">'+html(o.md||'')+'</pre>';
+    h+=renderRichDoc(o.md||'');
     return h;
   }
 
@@ -659,10 +733,12 @@
       const skippedN=Array.isArray(res.skipped)?res.skipped.length:0;
       state.outlineSyncInfo={todos_added:todosAdded, experiments_synced:expsSynced, skipped:skippedN};
       state.notice='已同步到实验台：新增待办 '+todosAdded+' 项'+(skippedN?'（跳过已有 '+skippedN+' 项）':'')+'，同步实验 '+expsSynced+' 项。';
+      toastMsg('已同步至实验台：+'+todosAdded+' 待办 / '+expsSynced+' 实验');
+      syncHub();
       if(state.outline && res.reconcile) state.outline.reconcile=res.reconcile;
       await Promise.all([loadLabProgress(), loadEcosystem()]);
       if(!fromEco && state.tab==='outline') await loadOutline();
-    }catch(e){ state.error=e.message; }
+    }catch(e){ state.error=e.message; toastMsg(e.message,'err'); }
     finally{ state.busy=false; paint(); }
   }
 
@@ -687,19 +763,22 @@
         '</li>').join('')+'</ul>':'<div class="mw-empty">这一状态下没有卡点。</div>')+addForm;
   }
   function critiqueBody() {
-    return '<div class="mw-section-title"><h3>报告诊断与导师挑错</h3><span>粘贴论文初稿、组会讲稿、开题报告或实验周报，让导师逐条指出问题</span></div>'+
+    return '<div class="mw-section-title"><h3>报告诊断与导师挑错</h3><span>自动开启跨台账核查（对照 LAB.jsonl 定量/占位株号/样本量 与 METHODS.jsonl 最新版参数及专利公开日）</span></div>'+
       '<div class="mw-topic-form">'+
       '<label>诊断方式<select id="mwCritMode">'+
-        '<option value="review"'+(state.critiqueMode==='review'?' selected':'')+'>全面审稿（论断-证据 / 方法学 / 数字复算 / 反例）</option>'+
+        '<option value="review"'+(state.critiqueMode==='review'?' selected':'')+'>全面审稿（论断-证据 / 方法学 / 数字复算 / 跨台账核对）</option>'+
         '<option value="group"'+(state.critiqueMode==='group'?' selected':'')+'>组会预演（预判台下老师最先问住你的问题）</option>'+
         '<option value="defence"'+(state.critiqueMode==='defence'?' selected':'')+'>开题/答辩深挖（追问细枝末节直到吃透为止）</option>'+
       '</select></label>'+
-      '<label class="mw-wide" style="grid-column:1/-1">快捷载入<div class="mw-doc-tools" style="margin-top:4px">'+
-        '<button type="button" class="mini" id="mwCritLoadLab">载入当前课题实验报告 (LAB.md)</button>'+
-        '<button type="button" class="mini" id="mwCritLoadOut">载入当前课题开题大纲 (OUTLINE.md)</button>'+
+      '<label class="mw-wide" style="grid-column:1/-1">快捷载入当前课题材料<div class="mw-doc-tools" style="margin-top:4px">'+
+        '<button type="button" class="mini" id="mwCritLoadLab">载入实验台报告 (LAB.md)</button>'+
+        '<button type="button" class="mini" id="mwCritLoadOut">载入开题大纲 (OUTLINE.md)</button>'+
+        '<button type="button" class="mini" id="mwCritLoadPlan">载入实验方案与严谨性体检</button>'+
+        '<button type="button" class="mini" id="mwCritLoadGm">载入组会数据包（进度+定量+卡点）</button>'+
       '</div></label>'+
-      '<label class="mw-wide" style="grid-column:1/-1">报告 / 汇报正文<textarea id="mwCritText" rows="9" placeholder="把需要导师诊断的报告正文、Markdown 表格或大纲粘贴在这里…">'+html(state.critiqueText)+'</textarea></label>'+
+      '<label class="mw-wide" style="grid-column:1/-1">报告 / 汇报 / 导师批注文本<textarea id="mwCritText" rows="9" placeholder="把需要导师诊断的报告正文、实验方案贴在这里；也可以贴含 [P0]/[Q1] 的导师评审结论，点下方按钮直接落地成卡点与实验待办…">'+html(state.critiqueText)+'</textarea></label>'+
       '<div class="mw-form-actions"><button class="mini pri" id="mwCritRun">开始导师诊断</button>'+
+      '<button type="button" class="mini" id="mwCritApply" '+(live()||state.busy?'disabled':'')+'>从正文抽取 [P]/[Q] 落地成卡点与待办</button>'+
       '<span class="mw-note">会自动开启「导师模式」，并逐条输出带位置、证据、影响和改法的诊断清单。</span></div></div>';
   }
   function syncAdvisorInputsToState() {
@@ -782,7 +861,21 @@
 
   function paint() {
     const page=q('#mentorPage');if(!page)return;
-    const tabs=[['overview','课题资料'],['library','本课题文献'],['outline','开题大纲'],['plan','计划'],['reading','阅读台账'],['evidence','证据表'],['blockers','卡点'],['critique','报告诊断'],['advisor','导师档案']];
+    const sc=q('#scroll'), keepScroll=(lastPaintedTab===state.tab&&sc)?sc.scrollTop:0;
+    const cur=current();
+    const libCnt=cur&&Array.isArray(cur.library)?cur.library.length:0;
+    const blkCnt=cur?Number(cur.open_blockers||0):0;
+    const tabs=[
+      ['overview','课题资料'],
+      ['library','本课题文献', libCnt],
+      ['outline','开题大纲'],
+      ['plan','计划'],
+      ['reading','阅读台账'],
+      ['evidence','证据表'],
+      ['blockers','卡点', blkCnt],
+      ['critique','报告诊断'],
+      ['advisor','导师档案']
+    ];
     let body=state.tab==='overview'?overview()
       :state.tab==='library'?libraryBody()
       :state.tab==='outline'?outlineBody()
@@ -790,12 +883,14 @@
       :state.tab==='critique'?critiqueBody()
       :state.tab==='advisor'?advisorBody()
       :docBody(state.tab);
-    page.innerHTML='<div class="mw-manager"><div class="mw-manager-head"><div><h2>导师与课题</h2><p>按课题指导推进、深入拆解主题，并对你的报告进行四镜头诊断。</p></div><button class="mini" id="mwMentor" aria-pressed="'+enabled()+'" '+(live()?'disabled':'')+'>导师模式：'+(enabled()?'已开启':'已关闭')+'</button></div>'+
+    page.innerHTML='<div class="mw-manager"><div class="mw-manager-head"><div><h2>导师与课题</h2><p>按课题指导推进、深入拆解主题，并对你的报告进行四镜头诊断。</p></div><button class="mini" id="mwMentor" aria-pressed="'+enabled()+'" '+(live()?'disabled':'')+'><span class="mw-mdot" aria-hidden="true"></span>导师模式：'+(enabled()?'已开启':'已关闭')+'</button></div>'+
       (state.error?error(state.error):'')+(state.notice?'<div class="mw-notice">'+html(state.notice)+'</div>':'')+
-      '<div class="mw-layout"><aside class="mw-sidebar"><button class="mini" id="mwNew">＋ 新建课题</button><div class="mw-topic-list">'+(state.topics.length?state.topics.map(t=>'<button data-mw-topic="'+html(t.slug)+'" class="'+(t.slug===state.slug?'on':'')+'"><b>'+html(t.title||t.slug)+'</b><small>'+(t.library||[]).length+' 篇文献 · '+(t.open_blockers||0)+' 卡点</small></button>').join(''):'<div class="mw-empty">还没有课题</div>')+'</div></aside><main class="mw-main"><div class="mw-current"><b>'+html(current()&&current().title||state.slug||'未选择课题')+'</b><span>'+(live()?'本次会话课题已锁定':'选择用于新会话')+'</span></div><div class="mw-tabs">'+tabs.map(t=>'<button class="mw-tab" data-mw-tab="'+t[0]+'" aria-selected="'+(state.tab===t[0])+'">'+t[1]+'</button>').join('')+'</div><div class="mw-body">'+body+'</div></main></div></div>';
+      '<div class="mw-layout"><aside class="mw-sidebar"><button class="mini" id="mwNew">＋ 新建课题</button><div class="mw-topic-list">'+(state.topics.length?state.topics.map(t=>'<button data-mw-topic="'+html(t.slug)+'" class="'+(t.slug===state.slug?'on':'')+'"><b>'+html(t.title||t.slug)+'</b><small>'+(t.stage?'<span class="mw-stage-pill">'+html(STAGE_CN[t.stage]||t.stage)+'</span>':'')+(t.library||[]).length+' 篇文献 · '+(t.open_blockers||0)+' 卡点</small></button>').join(''):'<div class="mw-empty">还没有课题</div>')+'</div></aside><main class="mw-main"><div class="mw-current"><b>'+html(cur&&cur.title||state.slug||'未选择课题')+'</b><span class="tag" data-tone="'+(live()?'warning':(cur?'success':'neutral'))+'">'+(live()?'会话中已锁定':(cur?'✓ 当前工作课题':'请先建或选课题'))+'</span></div><div class="mw-tabs">'+tabs.map(t=>'<button class="mw-tab" data-mw-tab="'+t[0]+'" aria-selected="'+(state.tab===t[0])+'">'+t[1]+(t[2]?'<span class="mw-tab-cnt">'+t[2]+'</span>':'')+'</button>').join('')+'</div><div class="mw-body">'+body+'</div></main></div></div>';
     wire(page);
     const bs=q('#mwBlockerStatus');if(bs)bs.value=state.blockerStatus;
     const ws=q('#mwStage');if(ws && current())ws.value=current().stage||'ideate';
+    if(lastPaintedTab===state.tab&&sc) sc.scrollTop=keepScroll;
+    lastPaintedTab=state.tab;
   }
   function wire(page) {
     const mentor=q('#mwMentor');if(mentor)mentor.onclick=()=>{if(typeof toggleMentor==='function')toggleMentor();paint();};
@@ -815,7 +910,9 @@
         state.slug=''; state.library=null; state.outline=null; state.outlineDraft=null; state.ecosystem=null;
         await load('', true);
         state.notice='课题「'+label+'」已移入 _deleted 回收区。';
-      }catch(e){ state.error=e.message; }
+        toastMsg('课题「'+label+'」已移入回收区');
+        syncHub();
+      }catch(e){ state.error=e.message; toastMsg(e.message,'err'); }
       finally{ state.busy=false; paint(); }
     };
     const prep=q('#mwPrepare');if(prep)prep.onclick=()=>{
@@ -887,18 +984,44 @@
         if(res.verified){
           state.docVerifyMsg='✔ 已落盘核验（verified）';
           state.notice=(DOC_TITLE[doc]||doc)+' ✔ 已落盘核验（verified · '+(res.chars||txt.length)+' 字）。';
+          toastMsg((DOC_TITLE[doc]||doc)+' 已保存并核验');
         }else{
           state.docVerifyMsg='⚠ 写入完成但读回核验未通过';
           state.notice=(DOC_TITLE[doc]||doc)+' 已写入（verified=false）。';
+          toastMsg((DOC_TITLE[doc]||doc)+' 已写入（读回未核验）','warn');
         }
+        syncHub();
         if(mode==='append') state.docDrafts[doc]='';
         const t=current(); if(t && t.docs) t.docs[doc]=true;
         const curOff=Number((state.docs[doc]&&state.docs[doc].offset)||0);
         await loadDoc(doc, mode==='overwrite'?0:curOff);
         loadEcosystem();
-      }catch(e){ state.error=e.message; }
+      }catch(e){ state.error=e.message; toastMsg(e.message,'err'); }
       finally{ state.busy=false; paint(); }
     };
+    page.querySelectorAll('[data-mw-toggle-raw]').forEach(b=>b.onclick=()=>{ state.docRaw=!state.docRaw; paint(); });
+    page.querySelectorAll('[data-mw-copy-doc]').forEach(b=>b.onclick=()=>{
+      const k=b.dataset.mwCopyDoc, docObj=state.docs[k];
+      const str=docObj&&docObj.text||'';
+      if(!str) return;
+      if(typeof copyText==='function'){ copyText(str); }
+      else if(navigator.clipboard){ navigator.clipboard.writeText(str).then(()=>toastMsg('已复制到剪贴板')); }
+    });
+    page.querySelectorAll('[data-mw-desk-doc]').forEach(b=>b.onclick=()=>{
+      const k=b.dataset.mwDeskDoc;
+      const isOut=(k==='outline');
+      const rawStr=isOut?(state.outline&&state.outline.md):(state.docs[k]&&state.docs[k].text);
+      if(!rawStr) return;
+      const cleaned=text(rawStr).replace(/<!--\s*RONGKE_LAB_EVIDENCE_SYNC_(?:START|END)\s*-->/g,'').trim();
+      if(typeof openDesk==='function'){
+        const t=current();
+        openDesk({
+          title:(t&&t.title?t.title+' · ':'')+(isOut?'开题大纲 (OUTLINE.md)':(DOC_TITLE[k]||k)),
+          meta:state.slug||'',
+          text:cleaned||rawStr,
+        });
+      }
+    });
 
     /* 开题大纲闭环 */
     const goOut=q('#mwGenOutline');if(goOut)goOut.onclick=()=>{
@@ -1028,8 +1151,10 @@
         if(res.outline) state.outlineDraft=cloneOutline(res.outline);
         const rep=res.reconcile||{};
         state.notice='开题大纲已保存并对账（verified='+Boolean(res.verified)+'，章节 '+(rep.sections||0)+'，缺供数 '+(rep.starved||[]).length+' 项）。';
+        toastMsg('开题大纲已保存并对账');
+        syncHub();
         loadEcosystem();
-      }catch(e){ state.error=e.message; }
+      }catch(e){ state.error=e.message; toastMsg(e.message,'err'); }
       finally{ state.busy=false; paint(); }
     };
 
@@ -1046,17 +1171,21 @@
       try{
         await post({action:'raise_blocker',slug:state.slug,what:w,where:wh});
         state.notice='已记入卡点台账。';
+        toastMsg('已记入卡点台账');
+        syncHub();
         loadEcosystem();
         await loadBlockers();
-      }catch(e){state.error=e.message;paint();}
+      }catch(e){state.error=e.message;toastMsg(e.message,'err');paint();}
     };
     page.querySelectorAll('[data-mw-resolve]').forEach(b=>b.onclick=async()=>{
       try{
         await post({action:'resolve_blocker',slug:state.slug,id:b.dataset.mwResolve,how:'已在控制台闭环'});
         state.notice='卡点 '+b.dataset.mwResolve+' 已闭环。';
+        toastMsg('卡点 '+b.dataset.mwResolve+' 已闭环');
+        syncHub();
         loadEcosystem();
         await loadBlockers();
-      }catch(e){state.error=e.message;paint();}
+      }catch(e){state.error=e.message;toastMsg(e.message,'err');paint();}
     });
     page.querySelectorAll('[data-mw-more]').forEach(b=>b.onclick=()=>{const d=state.docs[b.dataset.mwMore]||{};loadDoc(b.dataset.mwMore,Number(d.offset||0)+text(d.text).length);});
     page.querySelectorAll('[data-mw-earlier]').forEach(b=>b.onclick=()=>{const d=state.docs[b.dataset.mwEarlier]||{};loadDoc(b.dataset.mwEarlier,Math.max(0,Number(d.offset||0)-12000));});
@@ -1072,6 +1201,47 @@
       try{const d=await api('/api/topic/outline?slug='+encodeURIComponent(state.slug));
         state.critiqueText=d.md||''; if(!d.md) state.error='当前课题还没有开题大纲。'; paint();
       }catch(e){state.error=e.message;paint();}
+    };
+    const clPlan=q('#mwCritLoadPlan');if(clPlan)clPlan.onclick=async()=>{
+      if(!state.slug)return;
+      try{
+        const d=await api('/api/lab?slug='+encodeURIComponent(state.slug));
+        const pa=d.plan_audit||{};
+        const exps=Object.values((d.state&&d.state.experiments)||{});
+        if(!exps.length){ state.error='当前课题实验台还没有实验步骤。'; paint(); return; }
+        state.critiqueText='# 实验方案与严谨性自查（'+state.slug+'）\n\n体检评分：'+(pa.score!=null?pa.score:'—')+'/100\n\n'+
+          exps.map(e=>'- '+e.id+' '+e.title+'｜对照：'+(e.controls||'未写')+'｜n：'+(e.n||'未标')+'｜方法：'+(e.method_id||'未绑定')+'｜判据：'+(e.acceptance||'未写')).join('\n')+
+          '\n\n内核检出缺口：\n'+((pa.issues||[]).map(i=>'- ['+i.severity+'] '+i.what+'（'+i.fix+'）').join('\n')||'无');
+        state.error=''; paint();
+      }catch(e){state.error=e.message;paint();}
+    };
+    const clGm=q('#mwCritLoadGm');if(clGm)clGm.onclick=async()=>{
+      if(!state.slug)return;
+      try{
+        const curAdv=(typeof ADVISOR==='string'?ADVISOR:'');
+        const res=await api('/api/topic/ecosystem',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'handoff', slug:state.slug, target:'group_meeting', advisor:curAdv})});
+        if(res.ok===false||res.error) throw new Error(res.error||'读取组会数据包失败');
+        state.critiqueText=(res.pack&&res.pack.md)||res.md||'';
+        state.error=''; paint();
+      }catch(e){state.error=e.message;paint();}
+    };
+    const cApply=q('#mwCritApply');if(cApply)cApply.onclick=async()=>{
+      if(live()||state.busy||!state.slug)return;
+      const txt=text(q('#mwCritText')&&q('#mwCritText').value).trim();
+      state.critiqueText=txt;
+      if(!txt){state.error='请先在文本框中贴入含 [P0]/[Q1] 的导师诊断结果。';paint();return;}
+      state.busy=true; state.error=''; state.notice='';
+      try{
+        const res=await api('/api/topic/ecosystem',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'apply_findings', slug:state.slug, review_text:txt})});
+        if(res.ok===false||res.error) throw new Error(res.error||'写入卡点与待办失败');
+        state.notice='已落地导师诊断：新增卡点 '+(res.blockers_added||[]).length+' 条，实验整改待办 '+(res.todos_added||[]).length+' 条（verified='+Boolean(res.verified)+'）。';
+        toastMsg('已落地 '+(res.blockers_added||[]).length+' 条卡点 / '+(res.todos_added||[]).length+' 条待办');
+        syncHub();
+        await Promise.all([loadEcosystem(), loadBlockers(), loadLabProgress()]);
+      }catch(e){state.error=e.message;toastMsg(e.message,'err');}
+      finally{ state.busy=false; paint(); }
     };
     const cm=q('#mwCritMode');if(cm)cm.onchange=()=>{state.critiqueMode=cm.value;};
     const ct=q('#mwCritText');if(ct)ct.oninput=()=>{state.critiqueText=ct.value;};
@@ -1144,8 +1314,9 @@
         if(typeof setAdvisor==='function' && res.slug) setAdvisor(res.slug, '已切换到刚保存的导师档案');
         await loadAdvisorDetail(res.slug);
         state.notice='导师档案「'+(res.name||res.slug)+'」已保存（'+res.version+'，verified='+res.verified+(res.complete?'，audit 通过':'')+'）。';
+        toastMsg('导师档案「'+(res.name||res.slug)+'」已保存');
         loadEcosystem();
-      }catch(e){state.error=e.message;}
+      }catch(e){state.error=e.message;toastMsg(e.message,'err');}
       finally{ state.busy=false; paint(); }
     };
     const advDel=q('#mwAdvDel');if(advDel)advDel.onclick=async()=>{
@@ -1167,8 +1338,9 @@
         }
         state.advisorDetail=null;
         state.notice='导师档案「'+sl+'」已移入 _deleted 回收区。';
+        toastMsg('导师档案「'+sl+'」已移入回收区');
         loadEcosystem();
-      }catch(e){ state.error=e.message; }
+      }catch(e){ state.error=e.message; toastMsg(e.message,'err'); }
       finally{ state.busy=false; paint(); }
     };
     page.querySelectorAll('[data-mw-adv-rollback]').forEach(b=>b.onclick=async()=>{
@@ -1187,8 +1359,9 @@
         if(typeof loadAdvisors==='function') await loadAdvisors();
         await loadAdvisorDetail(sl);
         state.notice='导师档案「'+sl+'」已回滚到版本 '+ver+'（恢复 '+((res.restored||[]).length)+' 个文件）。';
+        toastMsg('导师档案已回滚至 '+ver);
         loadEcosystem();
-      }catch(e){ state.error=e.message; }
+      }catch(e){ state.error=e.message; toastMsg(e.message,'err'); }
       finally{ state.busy=false; paint(); }
     });
   }
@@ -1212,8 +1385,12 @@
     const bar=q('#mentorBar');if(!bar)return;
     if(!enabled()){bar.innerHTML='';return;}
     const t=current();
-    bar.innerHTML='<div class="mw-bar"><span>导师模式 · '+html(t&&t.title||state.slug||'尚未选择课题')+'</span>'+
-      advisorSel()+'<button class="mini" id="mwManage">管理导师与课题</button></div>';
+    const gTopic=(typeof TOPIC==='object'&&TOPIC&&!TOPIC.error)?TOPIC:null;
+    const titleTxt=(t&&t.title)||(gTopic&&gTopic.title)||state.slug||(gTopic&&(gTopic.current||gTopic.slug))||'尚未选择课题';
+    const blkN=t?Number(t.open_blockers||0):(gTopic&&gTopic.open_total!=null?Number(gTopic.open_total):0);
+    bar.innerHTML='<div class="mw-bar"><span>导师模式 · <b>'+html(titleTxt)+'</b>'+
+      (blkN?' <span class="tag" data-tone="warning">卡点 '+blkN+'</span>':'')+
+      '</span><span class="mw-bar-acts">'+advisorSel()+'<button class="mini" id="mwManage">管理导师与课题</button></span></div>';
     const b=q('#mwManage');if(b)b.onclick=()=>goView('mentor');
     const a=q('#mwAdvisor');
     if(a)a.onchange=()=>{
@@ -1225,7 +1402,13 @@
      而两处读的是**同一份**内核清单（workspace.js 的 ADVISORS）。 */
   function openManager(){
     if(typeof loadAdvisors==='function' && typeof ADVISORS!=='undefined' && !ADVISORS.length) loadAdvisors();
-    if(!state.topics.length&&!state.busy)load();else paint();
+    if(!state.topics.length&&!state.busy){ load(); return; }
+    paint();
+    if(state.slug){
+      if(!state.ecosystem) loadEcosystem();
+      if(!state.labProg) loadLabProgress();
+      if(!state.library) loadLibrary();
+    }
   }
-  window.RongkeMentor={paint:paintBar,refresh:()=>{if(q('#v-mentor.on')){if(!state.busy)load(undefined,true);}else{state.topics=[];paintBar();}},openManager,state,showTab:t=>switchTab(t)};
+  window.RongkeMentor={paint:paintBar,refresh:()=>{if(q('#v-mentor.on')){if(!state.busy)load(undefined,true);}else{if(typeof TOPIC==='object'&&TOPIC&&!TOPIC.error){if(!state.slug&&TOPIC.current)state.slug=TOPIC.current;if(!state.topics.length&&Array.isArray(TOPIC.topic_details))state.topics=TOPIC.topic_details;}paintBar();}},openManager,state,showTab:t=>switchTab(t)};
 })();

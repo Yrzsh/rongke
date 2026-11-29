@@ -64,13 +64,85 @@ SPEC_GUIDE = (
 ACTION_GUIDE = (
     "机制图增量状态面（机制图.json，不存坐标，可传 state_path 与 expected_revision）："
     "发 {\"op\":\"guide\"} 读完整参数口径。"
+    "发现与模板：catalog / patterns / apply_pattern；"
+    "一站成图与链式：compose（模板/链式+图例+调优+出图）/ chain（如 \"A -> B -| C : 抑制\"）；"
     "读：describe / inspect / query；"
-    "原子编辑：new / add_node / add_edge / add_group / set_node / set_edge / set_canvas / remove；"
+    "原子编辑：new / add_node / add_edge / add_group / set_node / set_edge / set_canvas / remove / set_legend / auto_legend；"
     "意图事务：group / relabel / connect / batch；"
-    "布局与版本：layout / align / route / snapshot / restore；"
-    "出图：render（投影 spec 并跑七道质量门）。"
+    "布局与自调优：layout / align / route / diagnose / tune / snapshot / restore；"
+    "出图：render（投影 spec、生成交互工作台 机制图.html 并跑七道质量门）。"
     "与 spec 二选一：只给 spec=一次性出图；只给 action=增量操作面。"
 )
+
+
+_AI_OPS = frozenset({
+    "compose", "catalog", "patterns", "apply_pattern", "chain",
+    "set_legend", "auto_legend", "add_panel", "set_panel", "remove_panel",
+    "diagnose", "tune", "add_element", "set_element", "add_relation",
+})
+
+
+def _load_aidiagram():
+    """按 `__file__` 反查项目根并按需导入独立包 aidiagram（不在 mount 期导入）。"""
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    s = str(root)
+    if s not in sys.path:
+        sys.path.insert(0, s)
+    try:
+        import aidiagram
+    except Exception:                                        # noqa: BLE001
+        return None
+    if not all(hasattr(aidiagram, n) for n in ("Diagram", "apply", "render_html")):
+        return None
+    return aidiagram
+
+
+def _use_aidiagram_for_action(action) -> bool:
+    if isinstance(action, str):
+        try:
+            obj = json.loads(action)
+        except ValueError:
+            return False
+    elif isinstance(action, dict):
+        obj = action
+    else:
+        return False
+    if not isinstance(obj, dict):
+        return False
+    op = str(obj.get("op") or "").strip()
+    if op in _AI_OPS:
+        return True
+    if op == "new" and str(obj.get("mode") or "").lower() == "pathway":
+        return True
+    sp = Path(obj.get("state_path") or "机制图.json")
+    if not sp.is_absolute():
+        sp = Path.cwd() / sp
+    if sp.is_file():
+        try:
+            data = json.loads(sp.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("schema") == 1:
+                return False
+        except (OSError, ValueError):
+            pass
+    return True
+
+
+def _slim_reply(data: dict) -> dict:
+    """回包瘦身：剥除冗长的 layout_manifest / render_report，并将回包里的 checkpoints 压缩为轻量索引。"""
+    out = dict(data)
+    out.pop("layout_manifest", None)
+    out.pop("render_report", None)
+    st = out.get("state")
+    if isinstance(st, dict) and isinstance(st.get("checkpoints"), list):
+        st_copy = dict(st)
+        st_copy["checkpoints"] = [
+            ({"id": c.get("id"), "at_revision": c.get("at_revision")}
+             if isinstance(c, dict) and "state" in c else c)
+            for c in st["checkpoints"]
+        ]
+        out["state"] = st_copy
+    return out
 
 
 def _register_tools(ctx: dict, cfg: dict) -> list[str]:
@@ -85,6 +157,39 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
         from rongke import svgq as _sq
         from rongke import diagram_craft as _dc
 
+        wd = Path.cwd()
+        dest = None
+        if out:
+            try:
+                dest = safe_workspace_path(out, wd, allow_abs=True)
+            except ValueError as e:
+                return json.dumps(
+                    {"ok": False, "error": str(e),
+                     "next": "out 必须是工作区内的相对路径（不许用 ../ 越界）。"},
+                    ensure_ascii=False)
+        _act_obj = None
+        if isinstance(action, str):
+            try:
+                _act_obj = json.loads(action)
+            except ValueError:
+                _act_obj = None
+        elif isinstance(action, dict):
+            _act_obj = action
+        if isinstance(_act_obj, dict) and _act_obj.get("out"):
+            try:
+                _act_dest = safe_workspace_path(str(_act_obj["out"]), wd, allow_abs=True)
+            except ValueError as e:
+                return json.dumps(
+                    {"ok": False, "error": str(e),
+                     "next": "out 必须是工作区内的相对路径（不许用 ../ 越界）。"},
+                    ensure_ascii=False)
+            if dest is None:
+                dest = _act_dest
+        if dest is None:
+            dest = wd / "机制图.svg"
+        if dest.suffix.lower() != ".svg":
+            dest = dest.with_suffix(".svg")
+
         # ── 图元级状态面（可选入口）──────────────────────────────
         # 不传 action 时，下面那条「整份 spec → 一次性出图」路径一字未动，
         # 连 `机制图.json` 都不会碰（默认路径零副作用，判据有正负控）。
@@ -92,14 +197,20 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
         # 因此七道质量门、写后读回、quality/next 全部复用，不另开一套。
         state_note = None
         hints = None
+        used_aidiagram = False
         if action:
-            from rongke import diagram_state as _DS
-            arep = _DS.apply(action)
+            _aid = _load_aidiagram() if _use_aidiagram_for_action(action) else None
+            if _aid is not None:
+                used_aidiagram = True
+                arep = _aid.apply(action, out_svg=dest, out_html=dest.with_name("机制图.html"))
+            else:
+                from rongke import diagram_state as _DS
+                arep = _DS.apply(action)
             if spec not in (None, "", {}):
                 arep["warning"] = ("同时给了 spec 与 action：本次以 action 为准，"
                                    "spec 未使用（明说，不静默丢弃）。")
             if not arep.get("ok") or "spec" not in arep:
-                return json.dumps(arep, ensure_ascii=False, default=str)
+                return json.dumps(_slim_reply(arep), ensure_ascii=False, default=str)
             spec = arep["spec"]
             hints = arep.get("hints")
             state_note = arep
@@ -118,21 +229,19 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
                     {"ok": False, "error": f"spec 不是合法 JSON：{e}",
                      "next": "按工具描述里的规格格式重发 spec。"},
                     ensure_ascii=False)
-        wd = Path.cwd()
-        if out:
-            try:
-                dest = safe_workspace_path(out, wd, allow_abs=True)
-            except ValueError as e:
-                return json.dumps(
-                    {"ok": False, "error": str(e),
-                     "next": "out 必须是工作区内的相对路径（不许用 ../ 越界）。"},
-                    ensure_ascii=False)
-        else:
-            dest = wd / "机制图.svg"
-        if dest.suffix.lower() != ".svg":
-            dest = dest.with_suffix(".svg")
         try:
-            rep = _sd.render_diagram(spec, dest, hints)
+            _is_pw = isinstance(spec, dict) and "elements" in spec and "panels" in spec
+            if used_aidiagram and isinstance(state_note, dict) and isinstance(state_note.get("render_report"), dict):
+                rep = dict(state_note["render_report"])
+            elif _is_pw:
+                _aid = _aid if used_aidiagram else _load_aidiagram()
+                if _aid is not None:
+                    rep = _aid.render_pathway(spec, dest)
+                    used_aidiagram = True
+                else:
+                    rep = _sd.render_diagram(spec, dest, hints)
+            else:
+                rep = _sd.render_diagram(spec, dest, hints)
         except _sd.DiagramError as e:
             return json.dumps(
                 {"ok": False, "error": str(e),
@@ -143,7 +252,7 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
                 {"ok": False, "error": f"机制图后端出错：{type(e).__name__}: {e}"},
                 ensure_ascii=False)
 
-        payload = dict(rep)
+        payload = _slim_reply(dict(rep))
         # 第二层够得着就升实测级；够不着如实判「审不了」，不等于通过。
         try:
             from rongke.config import Config
@@ -160,11 +269,24 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
         # 工艺层（2026-11-14）：七道门管「没画坏」，这一层管「像不像期刊插图」。
         # 量的是配色语义、尺度均衡、折行断词、标签压线、区室嵌套、回边通道 ——
         # 每条都带可执行的修法，AI 不用猜「这张凑不凑合」。
-        try:
-            craft = _dc.audit(rep.get("layout") or {})
-        except Exception as e:                              # noqa: BLE001
-            craft = {"ok": None, "items": [], "must_fix": [],
-                     "error": f"{type(e).__name__}: {e}"}
+        craft = (state_note.get("craft")
+                 if (used_aidiagram and isinstance(state_note, dict)
+                     and isinstance(state_note.get("craft"), dict))
+                 else None)
+        if craft is None and used_aidiagram:
+            try:
+                _aid_c = _load_aidiagram()
+                if _aid_c is not None:
+                    craft = _aid_c.audit_craft(rep.get("layout") or {})
+            except Exception as e:                              # noqa: BLE001
+                craft = {"ok": None, "items": [], "must_fix": [],
+                         "error": f"{type(e).__name__}: {e}"}
+        if craft is None:
+            try:
+                craft = _dc.audit(rep.get("layout") or {})
+            except Exception as e:                              # noqa: BLE001
+                craft = {"ok": None, "items": [], "must_fix": [],
+                         "error": f"{type(e).__name__}: {e}"}
         payload["craft"] = craft
         payload["quality"] = {
             "tier": q["tier"],
@@ -198,14 +320,17 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
             for i in bad:
                 nxt.append(f"· {i['name']}：{i['detail']}")
             if craft.get("must_fix"):
-                # must_fix 是**条目 dict**，不是字符串数组。以前只有全绿时
-                # 才不会走到这一行，多 panel 一出现红项就把 dict 拼进字符串、
-                # 整条回包抛 TypeError —— AI 拿到的是崩溃而不是修法。
-                fixes = [str(i.get("fix") or i.get("detail") or "")
-                         for i in craft["must_fix"] if isinstance(i, dict)]
+                # must_fix 可能是条目 dict（多 panel）或字符串数组（单图/aidiagram）。
+                fixes = [
+                    (str(i.get("fix") or i.get("detail") or "")
+                     if isinstance(i, dict) else str(i))
+                    for i in craft["must_fix"]
+                ]
                 fixes = [f for f in fixes if f]
                 if fixes:
                     nxt.append("修法：「" + "」；「".join(fixes) + "」")
+            if craft.get("suggested_ops"):
+                nxt.append("可直接发 {\"op\":\"tune\"} 自动调优，或执行 craft.suggested_ops。")
             nxt.append("**没过工艺审计就先别交付**：这些不是玄学，是每张图都会"
                        "犯的结构问题；改规格重画到 craft.ok=true 再给用户。")
         elif isinstance(craft, dict) and craft.get("ok") is True:
@@ -213,6 +338,9 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
             if m.get("panels"):
                 nxt.append(f"工艺审计通过：{m['panels']} 个 panel 逐格过"
                            f"（配色 / 尺度 / 折行 / 压线 / 区室 / 回边）")
+            elif "elements" in m:
+                nxt.append(f"工艺审计通过：{m.get('elements')} 图元 / {m.get('relations')} 关系 / "
+                           f"最小字号 {m.get('min_body_pt')}pt（{craft.get('honest_limit')}）")
             else:
                 nxt.append(f"工艺审计通过：{m.get('colors')} 色 / 宽差 "
                            f"{m.get('w_ratio')}× / 折行 {m.get('n_wrapped')} 个 / "
@@ -256,9 +384,27 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
                 "diff": state_note.get("diff", []),
                 "summary": state_note.get("summary", ""),
             }
+            if state_note.get("tune") is not None:
+                payload["tune"] = state_note["tune"]
+            if state_note.get("warning"):
+                payload["warning"] = state_note["warning"]
+            studio_html = ""
+            _aid = _load_aidiagram()
+            if _aid is not None:
+                try:
+                    sp = Path(state_note.get("state_path") or "机制图.json")
+                    st_obj = _aid.load(sp) if sp.is_file() else {}
+                    sh_rep = _aid.render_html(
+                        st_obj, dest, dest.with_name("机制图.html"),
+                        craft_rep=craft, gate_rep=payload["quality"], render_rep=rep,
+                    )
+                    studio_html = sh_rep.get("html") or ""
+                except Exception:                           # noqa: BLE001
+                    studio_html = ""
             payload["visual"] = {
                 "svg": payload.get("svg", ""),
                 "layout": payload.get("layout", ""),
+                "studio_html": studio_html,
                 "png": "",
                 "png_note": "PNG 需浏览器；SVG 是可读文本，模型可直接解析后继续编辑。",
                 "writeback": {

@@ -428,13 +428,14 @@ def plan_text(stages: list[Stage], available: set[str] | None = None) -> str:
             lines += [
                 "",
                 "★ 结构与内容**分两遍**做，不许混：",
-                "  ① 先冻结大纲：在工作区用 `write_file` 落盘 **`outline.md`**（或 `大纲.md`），",
-                "     每章写清四样 —— 一句话论证 / 要引哪些 `doc_id` 清单 / 本章目标字数 / 本章图表。",
+                "  ① 基于多模态知识库敲定并**冻结大纲**：在工作区落盘 **`outline.md`**（或 `大纲.md`），",
+                "     并用写作台 `set_outline` → `freeze_outline` 锁死结构。",
+                "     每章写清四样 —— 本章必写核心信息/论证（`required_info`）/ 要引哪些 `doc_id` 清单 / 本章目标字数 / 本章先导图表。",
                 "     （交付时大纲门与文献池会直接核工作区 `outline.md` 的分章与 `doc_id` 绑定；",
                 "      注：`outline_save` 写进课题台账 `topics/<slug>/outline.json`，只用于实验-数据对账，",
                 "      不替代综述/写稿工作区里的 `outline.md`。）",
-                "  ② 再按章填段落。写作阶段**只许填充，不许重排结构**；",
-                "     确实要改章序或增删章，先改回 `outline.md` 并说明理由，再继续。",
+                "  ② 冻结后先作图、再按章分节填充。写作阶段**只许填充，不许重排结构**；",
+                "     确实要改章序或增删章，先调 `unfreeze_outline(reason=...)` / 改回 `outline.md` 并说明理由，再继续。",
                 "  这样做的理由：写到第三节才发现第二节论点要改，会连带重写后文 ——",
                 "  这正是「多次返工产出很垃圾」的机制成因。",
             ]
@@ -445,8 +446,9 @@ def plan_text(stages: list[Stage], available: set[str] | None = None) -> str:
     if "figure" in _ids and "draft" in _ids:
         lines += [
             "",
-            "★ **图先于正文**（这条顺序是刻意的，不要颠倒）：",
-            "  在写正文之前，先按大纲把每一章该有的图/表**画出来并落盘**。",
+            "★ **先作图、后分节写正文**（这条顺序是刻意的，不要颠倒）：",
+            "  在大纲冻结之后、动笔写正文之前，先按大纲把每一章该有的图/表**画出来并落盘**",
+            "  （画完跑 `audit_figure`；用写作台时先调 `register_figure` 登记再写正文）。",
             "  理由：写完再补图必然漏 —— 写作时脑子里装的是论证，不是版面。",
             "  做法：逐章确认「本章要不要图/表」，要就当场画 + 跑 `audit_figure`；",
             "       不要的**也要显式写明理由**（写进大纲或成稿的说明里）。",
@@ -463,17 +465,17 @@ def plan_text(stages: list[Stage], available: set[str] | None = None) -> str:
     if any(s.id in _LONG for s in stages):
         lines += [
             "",
-            "★ 长文按**节**推进，不要憋一稿：",
-            "  这类任务（开题/起草/审稿/回复）篇幅大，一次成文会在步数耗尽时",
-            "  只写出一半，而且没写的那半**只存在于上下文里、不在盘上**。",
-            "  做法：**每完成一节就落盘**——契约指定了产物文件名（如 `综述.md`）时，",
-            "       用 `write_file(path=..., append=true)` 追加这一节；",
+            "★ 长文按**节**推进，**严禁一次出全文**；写完按**润色 → 拼装 → 检验**收尾：",
+            "  这类任务（开题/起草/审稿/回复）篇幅大，一次成文不仅会在步数耗尽时",
+            "  只写出一半，还会丢失章-文献一致性与图表位置锚定。",
+            "  做法：**一次只写一节并落盘**——使用写作台时逐章调 `write_section` / `patch_section`；",
+            "       契约指定了产物文件名（如 `综述.md`）时，用 `write_file(path=..., append=true)` 追加；",
             "       没指定文件名时用 `topic_write(doc=..., mode=append, slug=...)`。",
-            "       再进下一节。任何时刻被截断，已完成的节都已落盘、可续写。",
+            "       全部节写完后，统一执行 **润色（`polish_manuscript`）→ 拼装（`assemble`）→ 检验（`verify`）**。",
             "  续写时先 `read_file` / `topic_status` 读回已写了什么，",
             "       **从断点接着写，不要重写前文**。",
-            "  每节的查证也要克制：库存文献是已知的，需要哪篇直接 `kb_read` 那几页，",
-            "       不要为了「查全」把全库扫一遍 —— 检索本身会吃掉写作用掉的步数。",
+            "  每节的查证也要克制：库存文献与多模态知识库已知，按章所需信息直接 `kb_read` / `evidence_pack`，",
+            "       不要为了「查全」把全库扫一遍 —— 检索本身会吃掉写作的步数。",
         ]
     lines += [
         "════════════════════════════════════════════",
@@ -504,6 +506,17 @@ def _frontmatter(md: str) -> tuple[str, str]:
     return name, desc
 
 
+def strip_frontmatter(md: str) -> str:
+    """剥离顶部 YAML frontmatter（--- ... ---），仅保留高密度指令正文。"""
+    txt = str(md or "")
+    m = _FM.match(txt.lstrip("\ufeff \t\r\n"))
+    if m:
+        body = txt.lstrip("\ufeff \t\r\n")[m.end():].lstrip("\r\n")
+        if body:
+            return body
+    return txt
+
+
 @lru_cache(maxsize=1)
 def index() -> dict[str, dict]:
     """扫全部技能根建索引。同名技能先命中的根胜出（`.agents/skills` 优先）。
@@ -513,23 +526,27 @@ def index() -> dict[str, dict]:
     """
     found: dict[str, dict] = {k: dict(v) for k, v in KERNEL_SKILLS.items()}
     for root in (*SKILL_ROOTS, *_EXTERNAL_SKILLS):
-        # Supervisor.skill 本身就是单技能库根，不是「装技能的目录」。
-        if root.name == "Supervisor.skill" and (root / "SKILL.md").is_file():
-            head = (root / "SKILL.md").read_text(encoding="utf-8", errors="replace")
-            name, desc = _frontmatter(head)
-            found["create-supervisor"] = {"name": name or "create-supervisor", "dir": root.name,
-                "path": str(root / "SKILL.md"), "source": root.name,
-                "description": desc, "bytes": len(head)}
-        if root.is_file() or not root.exists():
-            continue
-        for d in sorted(root.iterdir()):
-            md = d / "SKILL.md"
-            if not d.is_dir() or not md.exists():
+        try:
+            # Supervisor.skill 本身就是单技能库根，不是「装技能的目录」。
+            if root.name == "Supervisor.skill" and (root / "SKILL.md").is_file():
+                head = (root / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+                name, desc = _frontmatter(head)
+                found["create-supervisor"] = {"name": name or "create-supervisor", "dir": root.name,
+                    "path": str(root / "SKILL.md"), "source": root.name,
+                    "description": desc, "bytes": len(head)}
+            if root.is_file() or not root.exists():
                 continue
-            key = d.name
-            if key in found:
-                continue                      # 高优先级根已提供，跳过旧副本
+            dirs = sorted(root.iterdir())
+        except OSError:
+            continue
+        for d in dirs:
             try:
+                md = d / "SKILL.md"
+                if not d.is_dir() or not md.exists():
+                    continue
+                key = d.name
+                if key in found:
+                    continue                      # 高优先级根已提供，跳过旧副本
                 head = md.read_text(encoding="utf-8", errors="replace")
             except Exception:
                 continue

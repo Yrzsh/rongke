@@ -158,7 +158,7 @@ _DECK_RECIPE_LINES = deck_recipe_lines(indent="    ")
 _WORKSPACE_LOCK = threading.RLock()
 
 # 事件归档上限：防一次超长任务把 session.json 写成几十兆。
-_MAX_ARCHIVE_EVENTS = 600
+_MAX_ARCHIVE_EVENTS = 3000
 
 # ── 对话快照的文件名（**单源**，2026-09-21） ──────────────────────────────
 # 为什么要单源：这套名字原来散在三个地方 —— 写快照的 `_snapshot`、成功收尾的
@@ -365,7 +365,17 @@ def initial_messages(contract: TaskContract,
         _goal = getattr(contract, "raw_goal", "") or ""
         _reh = _MR.is_rehearsal_text(_goal)
         _tslug = str(topic_slug or "").strip() or topic.current(root=topics_root)
-        _brief = _MR.mentor_brief(ws, _goal, topic_slug=_tslug if _reh else "",
+        _has_ws_files = False
+        try:
+            _ws_p = Path(ws) if ws else None
+            _has_ws_files = bool(_ws_p and _ws_p.is_dir() and any(
+                p.suffix.lower() in (".md", ".txt", ".csv") and not p.name.startswith(".")
+                for p in _ws_p.iterdir()))
+        except Exception:
+            _has_ws_files = False
+        _pre_trig = _MR.should_review(_goal, [_goal])
+        _need_topic_ctx = bool(_reh or _has_ws_files or _pre_trig["review"])
+        _brief = _MR.mentor_brief(ws, _goal, topic_slug=_tslug if _need_topic_ctx else "",
                                   root=topics_root)
         _artifacts = [_goal] + _brief["sources"] + _brief.get("topic_sources", [])
         text += "\n\n" + mentor_mode_text()
@@ -374,8 +384,10 @@ def initial_messages(contract: TaskContract,
             text += "\n\n" + _route
         _trig = _MR.should_review(_goal, _artifacts)
         if _trig["review"] or _reh:
+            _merged_issues = (list(_brief.get("issues") or [])
+                              + list(_brief.get("ledger_issues") or []))[:6]
             text += "\n\n" + _MR.build_stance_text(
-                _brief["issues"] or None, rehearsal=_reh, review=True,
+                _merged_issues or None, rehearsal=_reh, review=True,
                 inline=True)
             if _reh and _brief.get("topic_digest"):
                 text += "\n\n" + _brief["topic_digest"]
@@ -387,7 +399,8 @@ def initial_messages(contract: TaskContract,
             _atext = _AD.context_text(
                 advisor_slug, goal=_goal,
                 root=topics_root,
-                topic_stage=str((_meta or {}).get("stage") or ""))
+                topic_stage=str((_meta or {}).get("stage") or ""),
+                include_other_redlines=bool(_trig["review"] or _reh))
             if _atext:
                 text += "\n\n" + _atext
             elif assembly_out is not None:
@@ -533,9 +546,18 @@ def _litpool_ingest(name: str, args: dict, call, emit) -> dict:
     """★ 工具回包统一收口：检索/取全文的事实自动进池，模型不必记得调工具。"""
     if not getattr(call, "ok", False):
         return {"applied": False, "reason": "tool_failed", "advisory": True}
+    raw_result = getattr(call, "result", "")
+    sp = str(getattr(call, "spill_path", "") or "").strip()
+    if sp:
+        try:
+            sp_path = Path.cwd() / sp
+            if sp_path.is_file():
+                raw_result = sp_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:                                  # noqa: BLE001
+            pass
     try:
         rep = _litpool_guard.ingest_call(
-            name, args, getattr(call, "result", ""), Path.cwd())
+            name, args, raw_result, Path.cwd())
     except Exception as e:                                  # noqa: BLE001
         rep = {"applied": False,
                "reason": f"ingest_error:{type(e).__name__}: {e}",
@@ -547,6 +569,7 @@ def _litpool_ingest(name: str, args: dict, call, emit) -> dict:
             "tool": name, "applied": bool(rep.get("applied")),
             "reason": rep.get("reason") or "",
             "n_new": rep.get("n_new") or 0, "n_dup": rep.get("n_dup") or 0,
+            "n_enriched": rep.get("n_enriched") or 0,
             "n_fulltext": rep.get("n_fulltext") or 0,
             "readback_equal": bool(rep.get("readback_equal"))})
     return rep
@@ -659,7 +682,7 @@ _TOPIC_DOMAIN = "topic"
 # 文献类阶段：契约的阶段清单沾上任何一个 ⇒ 挂 kb/topic 域
 # （照 deck 的「阶段含 slides ⇒ 挂 ppt 域」超集先例）。
 _KB_STAGES = frozenset({"plan", "search", "fulltext", "read", "translate",
-                        "cite", "verify", "topic", "proposal"})
+                        "cite", "verify", "outline", "topic", "proposal"})
 
 
 def mounting_decision(contract: "TaskContract | None", names: list[str] | None = None,
@@ -853,8 +876,10 @@ class Rongke:
     def __init__(self, cfg: Config | None = None, install_domain: bool = True,
                  use_memory: bool = True, install_mcp_servers: bool = True,
                  install_plugins: bool = True, billing_root=None,
-                 license_root=None, preset: str = ""):
+                 license_root=None, preset: str = "",
+                 extra_read_roots: "list[Path | str] | None" = None):
         self.cfg = cfg or Config.load()
+        self.extra_read_roots: list[Path] = [Path(r) for r in (extra_read_roots or [])]
         # 账单落点的显式覆盖。`None` = 走 `<数据根>/billing`（正常情况）。
         # 为什么留这个口子：测试要能记账**但不碰用户真台账**，
         # 而"把整个数据根改道"会连带改掉工作区根，测试现场就分家了。
@@ -964,7 +989,8 @@ class Rongke:
 
     def _install_builtins(self) -> None:
         """装配内置工具包（含课题与台账 `doc=plan|reading|evidence`、`status=open|resolved|all`）。"""
-        _bt.install_builtins(self, kb_domain=_KB_DOMAIN, topic_domain=_TOPIC_DOMAIN)
+        _bt.install_builtins(self, kb_domain=_KB_DOMAIN, topic_domain=_TOPIC_DOMAIN,
+                             extra_read_roots=getattr(self, "extra_read_roots", None))
 
     @property
     def tools(self) -> list[str]:
@@ -1204,6 +1230,8 @@ class Rongke:
             #   `_WORKSPACE_LOCK` 保证同一时刻只有一场 run，不会串场。
             self._shape_cleanup_tools = cleanup_tools
             self._run_explicit_preset = str(preset or "").strip()
+            if getattr(self, "registry", None) is not None:
+                self.registry._brief_full_skills = set()
             try:
                 if preset:
                     chosen, caps_err = self._caps_for(preset)
@@ -1242,6 +1270,8 @@ class Rongke:
                              {"tool": _t, "preset": chosen.preset_id})
                 self.caps = self._baseline_caps
                 self.gate.caps = self._baseline_caps
+                if getattr(self, "registry", None) is not None:
+                    self.registry._brief_full_skills = set()
                 # registry 变了，refresh=once 缓存的 schema 必须跟着作废，
                 # 否则「工具撤了、模型还看得到」是另一种泄漏。
                 self._baseline_caps.invalidate_mount_cache()
@@ -1350,6 +1380,7 @@ class Rongke:
         t0 = time.time()
         result: RunResult | None = None
         self._compact_log = {}          # 与 `self._last_step` 同一手法：跨层取现场
+        self.registry.spill_dir = ws / context.SPILL_DIR
         try:
             os.chdir(ws)
             result = self._loop(goal, contract, max_steps, tee, cancel,
@@ -1396,6 +1427,7 @@ class Rongke:
                 # "它出清过、还是压根没来得及出清"。
                 compacted=dict(getattr(self, "_compact_log", {}) or {}) or None)
         finally:
+            self.registry.spill_dir = None
             os.chdir(prev_cwd)
             if result is not None:
                 result.workspace = str(ws)
@@ -1476,38 +1508,21 @@ class Rongke:
                 try:
                     from . import mentor_review as _MR3        # noqa: PLC0415
                     _g = str(goal or "")
-                    # 与输入侧同源：预演时课题台账也是材料（R3 核位置要用它）。
+                    # 与输入侧同源：预演或评审时课题台账也是材料（R3 核位置 + 跨台账硬伤复核要用它）。
                     _reh3 = _MR3.is_rehearsal_text(_g)
-                    _mb = _MR3.mentor_brief(ws, goal,
-                                            topic_slug=_sess_topic if _reh3 else "")
-                    # ★ 出口**不要**再 `should_review` 现算一遍：那次调用里只有
-                    #   goal 与源文本，`mentor_brief` 读到的文件材料在这里拼不回来，
-                    #   一份 60 字以内的短稿会被现算成「没有可评审对象」，于是
-                    #   R10 把一份已交付的正确预演判成违规。判据与输入侧同源：
-                    #   说得出「他要评/他在预演」，就评审。
-                    # ★★ 2026-11-15 真实使用修：`or _mb["n_files"]` 不能是否定。
-                    #   它的意思是「本轮落盘了材料，就当作要评审」，而建任何丌西
-                    #   都会落盘材料 —— 于是「帮我把开题大纲定下来」这类任务
-                    #   一定会让模型按 P0/R1-R12 写一份评审，尾巴再附「这一份现在还
-                    #   交不出去」（另一个方向的任务）。立场要由**返回类型与请求**
-                    #   决定，不能由“有没有产生文件”决定。
-                    #   `should_review` 已经把 sources 作为材料看了（返回类型一到，它就启动），
-                    #   所以只要裁掉这个课件条件，该评的仍然评。
-                    # ★★ 2026-11-15 第三次修：**工作区里落下的材料不能替用户表达“我要评审”**。
-                    #   上一版要么 `or _mb["n_files"]`、要么把 sources 塞进
-                    #   `should_review` 的 artifacts，效果都是同一件事：建任何产物（开题大纲、
-                    #   一张图、一份课题计划）都会附上一段「这一份现在还交不出去」。
-                    #   声明式的进步地銷了一个工具供给的边界：**这个出口的职责是独立复核一份已交付的回答**，
-                    #   而不是自己发明一份材料再去评它。用户要求评价（asks）与真的在预演（rehearsal）两条才算。
                     _trig = _MR3.should_review(_g, [_g])
+                    _mb = _MR3.mentor_brief(
+                        ws, goal,
+                        topic_slug=_sess_topic if _reh3 else (_sess_topic if _trig["review"] else ""))
                     _want = bool((_trig["signals"]["asks"] and _trig["review"])
                                  or _MR3.is_rehearsal_text(_g))
                     if _want:
                         _src = "\n".join(_mb["sources"]
                                          + _mb.get("topic_sources", [])) or _g
+                        _known3 = list(_mb.get("issues") or []) + list(_mb.get("ledger_issues") or [])
                         _rev = _MR3.review_audit(
                             str(result.final or ""), source_text=_src,
-                            user_text=_g, known_issues=_mb["issues"])
+                            user_text=_g, known_issues=_known3)
                         _rev["advisory"] = True
                         _addendum = ""
                         if not _rev["ok"] and result.final:
@@ -1517,6 +1532,7 @@ class Rongke:
                         result.mentor_review = _rev
                         tee("mentor_review", {
                             "ok": _rev["ok"], "verdict": _rev["verdict"],
+                            "topic": _sess_topic,
                             "n_findings": _rev["n_findings"],
                             "n_questions": _rev.get("n_questions", 0),
                             "n_lenses": _rev["n_lenses"],
@@ -1941,6 +1957,9 @@ class Rongke:
                     or _asm_fact.get("degraded")
                     or _asm_fact.get("stage_brief")):
                 emit("system_assembled", dict(_asm_fact))
+            _full_sk = ((_asm_fact.get("stage_brief") or {}).get("full_injected") or [])
+            if _full_sk and getattr(self, "registry", None) is not None:
+                self.registry._brief_full_skills = {str(x).strip() for x in _full_sk if str(x).strip()}
             # `recall=False` 是**干净对照开关**：真任务 A/B 里关掉历史参考，
             # 不然上一场的工具名会被注入本场上下文，对照结论不成立（R4/R5）。
             if self.memory and recall:
@@ -2047,6 +2066,7 @@ class Rongke:
         # 2026-11-10：长综述「一次请求」兜底 —— 步数将尽时自动续一段，
         # 不弹窗等人。硬上限写在 shape.py，绝不无限续；如实发事件可复核。
         auto_extends = 0
+        blocker_refusals = 0
         # 过程简报的缺口签名：只在缺口集合变化 / 预算告急时展开细项。
         _readiness_sig = ""
         # 预算里程碑：**按步号**，不是按剩余量。2026-11-10 第一轮 D 场实测
@@ -2346,7 +2366,7 @@ class Rongke:
                         emit("budget_note", {
                             "step": step, "degraded": degraded,
                             "text": "网关未回 input_tokens，token 闸降级为字符闸"})
-                if share >= cfg.loop.budget_force_ratio:
+                if share >= cfg.loop.budget_force_ratio and messages_chars > next_compact_at:
                     _st = _compact("token_pressure", int(compact_target or 0))
                     # 迟滞线照抬，**三个出口共用一条规则**：不抬的话这一级会在
                     # 每一步都重跑一遍出清 —— 那正是"把急刹车当成例行打扫"。
@@ -2359,6 +2379,17 @@ class Rongke:
                                          "prompt_tokens": prompt_tokens_last,
                                          "degraded": degraded, "kind": "pressure"})
             left = max_steps - step
+
+            def _auto_ext_remaining() -> int:
+                can = should_auto_extend(
+                    _shape.kind,
+                    [str(getattr(c, "name", "")
+                         or (c.get("name", "") if isinstance(c, dict) else ""))
+                     for c in (self.registry.trace or [])],
+                    auto_extends,
+                )
+                return max(0, MAX_AUTO_EXTENDS - auto_extends) if can else 0
+
             # ── 2026-11-10：预算里程碑（不依赖写文件）────────────────
             # 实测 C 场前 30 步全在逐篇 kb_read，模型既不知道还剩几步，
             # 也不知道图面体检一次都没跑。只在长综述上启用，短任务零影响。
@@ -2370,13 +2401,16 @@ class Rongke:
                     _rm = _build_readiness(
                         trace=list(self.registry.trace), contract=contract,
                         step=step, max_steps=max_steps, text="",
-                        prev_signature=_readiness_sig)
+                        prev_signature=_readiness_sig,
+                        auto_extend_left=_auto_ext_remaining())
                     messages.append({"role": "user", "content": str(_rm.get("text") or "")})
                     emit("readiness_milestone", _readiness_event(_rm))
                     _readiness_sig = _rm.get("signature") or ""
                 except Exception as e:                     # noqa: BLE001
                     emit("readiness_error", {"error": f"{type(e).__name__}: {e}"})
-            if budget_hint_steps and 0 < left <= budget_hint_steps and not hinted_wrapup:
+            _can_auto_ext = _auto_ext_remaining() > 0
+            if (budget_hint_steps and 0 < left <= budget_hint_steps
+                    and not hinted_wrapup and not _can_auto_ext):
                 hinted_wrapup = True
                 messages.append({"role": "user", "content": WRAPUP})
                 emit("wrapup_hint", {"step": step, "steps_left": left,
@@ -2512,12 +2546,8 @@ class Rongke:
                         emit("visual_autofix_error",
                              {"error": f"{type(e).__name__}: {e}"})
                     _delivery_target = _dp.resolve_delivery_target(args)
-                    _orig_disk = ""
-                    if _delivery_target is not None and _delivery_target.is_file():
-                        try:
-                            _orig_disk = _delivery_target.read_text(encoding="utf-8", errors="replace")
-                        except Exception:
-                            _orig_disk = ""
+                    _orig_disk = (_delivery_target.read_text(encoding="utf-8", errors="replace")
+                                  if (_delivery_target is not None and _delivery_target.is_file()) else "")
                     try:
                         _fig_status = _reconcile_before_delivery(emit, target=_delivery_target)
                     except Exception as e:                 # noqa: BLE001
@@ -2539,16 +2569,7 @@ class Rongke:
                     except Exception as e:                 # noqa: BLE001
                         emit("manuscript_normalize_error",
                              {"error": f"{type(e).__name__}: {e}"})
-                    if _delivery_target is not None and _delivery_target.is_file():
-                        try:
-                            _cur_disk = _delivery_target.read_text(encoding="utf-8", errors="replace")
-                        except Exception:
-                            _cur_disk = ""
-                        _raw_dt = str(args.get("draft_text") or "").strip()
-                        if (_cur_disk and _cur_disk != _orig_disk and _raw_dt
-                                and _dp._norm_compare(_raw_dt) in _dp._norm_compare(_orig_disk)):
-                            args = dict(args)
-                            args["draft_text"] = _cur_disk
+                    args = _dp.sync_draft_text_with_disk(args, _delivery_target, _orig_disk)
                     claim = CompletionClaim.from_args(args)
                     verdict = self.gate.check(claim, contract)
                     emit("deliver_attempt", {
@@ -2582,10 +2603,23 @@ class Rongke:
                                 return _stopped("交付被证据门反复打回")
 
                 elif name == "report_blocker":
-                    blocked = args
-                    emit("blocker", args)
-                    messages.append({"role": "tool", "tool_call_id": tcid,
-                                     "content": "已记录该阻塞报告，任务将以「阻塞」结束。"})
+                    _bl_txt = json.dumps(args, ensure_ascii=False) if isinstance(args, dict) else str(args)
+                    _bl_steps = bool(re.search(r"步数|步骤?(?:预算|上限|用完|耗尽|不足)|耗尽|step", _bl_txt, re.I))
+                    _bl_left = _auto_ext_remaining() if _bl_steps else 0
+                    if _bl_steps and _bl_left > 0 and blocker_refusals < MAX_AUTO_EXTENDS:
+                        blocker_refusals += 1
+                        emit("blocker_refused", {"step": step, "reason": "steps_auto_extend",
+                                                 "auto_extend_left": _bl_left, "args": args})
+                        messages.append({"role": "tool", "tool_call_id": tcid, "content": (
+                            f"⛔ 阻塞报告未受理：步数不是阻塞。当前剩 {max(0, max_steps - step)} 步，"
+                            f"耗尽后系统会**自动续 {AUTO_EXTEND_STEPS} 步**（还可续 {_bl_left} 次），无需停下。"
+                            "请继续把卡点修完：先 read_file 读出出问题段落的**当前原文**，"
+                            "再用 edit_file 以逐字原文为 old_text 修复，然后 deliver_task 交付。")})
+                    else:
+                        blocked = args
+                        emit("blocker", args)
+                        messages.append({"role": "tool", "tool_call_id": tcid,
+                                         "content": "已记录该阻塞报告，任务将以「阻塞」结束。"})
 
                 else:
                     # 先广播"开始"，再真正调用 —— 前端才有**真实的运行态**。
@@ -2667,7 +2701,8 @@ class Rongke:
                                 contract=contract, step=step,
                                 max_steps=max_steps,
                                 caps=getattr(self, "caps", None),
-                                prev_signature=_readiness_sig)
+                                prev_signature=_readiness_sig,
+                                auto_extend_left=_auto_ext_remaining())
                             if _rd is not None:
                                 _readiness_sig = _rd.get("signature") or ""
                                 obs += "\n\n" + str(_rd.get("text") or "")
@@ -2676,6 +2711,74 @@ class Rongke:
                             # 简报是可选层：它炸了不能把写文件的结果也弄丢。
                             emit("readiness_error",
                                  {"error": f"{type(e).__name__}: {e}"})
+                    elif name == "edit_file" and call.ok:
+                        # 局部编辑同样挂载只读简报与轻量文献池/图表对账
+                        try:
+                            _gr = _reconcile_written_file(
+                                str(args.get("path") or ""), emit)
+                            _gl = _guard_line(_gr)
+                            if _gl:
+                                obs += "\n\n" + _gl
+                        except Exception as e:                # noqa: BLE001
+                            emit("figure_reconcile_error",
+                                 {"error": f"{type(e).__name__}: {e}"})
+                        try:
+                            _lpw = _litpool_after_write(emit)
+                            _lpwl = str(_lpw.get("line") or "")
+                            if _lpwl:
+                                obs += "\n\n" + _lpwl
+                        except Exception as e:                # noqa: BLE001
+                            emit("litpool_error",
+                                 {"error": f"{type(e).__name__}: {e}"})
+                        try:
+                            _rd = readiness_after_write(
+                                path=str(args.get("path") or ""),
+                                trace=list(self.registry.trace),
+                                contract=contract, step=step,
+                                max_steps=max_steps,
+                                caps=getattr(self, "caps", None),
+                                prev_signature=_readiness_sig,
+                                auto_extend_left=_auto_ext_remaining())
+                            if _rd is not None:
+                                _readiness_sig = _rd.get("signature") or ""
+                                obs += "\n\n" + str(_rd.get("text") or "")
+                                emit("readiness", _readiness_event(_rd))
+                        except Exception as e:                # noqa: BLE001
+                            emit("readiness_error",
+                                 {"error": f"{type(e).__name__}: {e}"})
+                    elif name == "paper_studio" and call.ok:
+                        # 工坊编译/整修落盘后挂载只读简报与文献池对账（不反手用 figure_guard 覆写工坊编译稿）
+                        try:
+                            _ps_res = json.loads(str(call.result or "{}"))
+                        except Exception:                     # noqa: BLE001
+                            _ps_res = {}
+                        _ps_op = str(_ps_res.get("op") or "")
+                        _ps_out = str(_ps_res.get("md") or _ps_res.get("output") or "").strip()
+                        if _ps_op in ("compile", "assemble", "fix_md") and _ps_out:
+                            try:
+                                _lpw = _litpool_after_write(emit)
+                                _lpwl = str(_lpw.get("line") or "")
+                                if _lpwl:
+                                    obs += "\n\n" + _lpwl
+                            except Exception as e:            # noqa: BLE001
+                                emit("litpool_error",
+                                     {"error": f"{type(e).__name__}: {e}"})
+                            try:
+                                _rd = readiness_after_write(
+                                    path=_ps_out,
+                                    trace=list(self.registry.trace),
+                                    contract=contract, step=step,
+                                    max_steps=max_steps,
+                                    caps=getattr(self, "caps", None),
+                                    prev_signature=_readiness_sig,
+                                    auto_extend_left=_auto_ext_remaining())
+                                if _rd is not None:
+                                    _readiness_sig = _rd.get("signature") or ""
+                                    obs += "\n\n" + str(_rd.get("text") or "")
+                                    emit("readiness", _readiness_event(_rd))
+                            except Exception as e:            # noqa: BLE001
+                                emit("readiness_error",
+                                     {"error": f"{type(e).__name__}: {e}"})
                     messages.append({"role": "tool", "tool_call_id": tcid, "content": obs})
 
             if blocked is not None:

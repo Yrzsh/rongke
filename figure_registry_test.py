@@ -325,6 +325,61 @@ try:
 finally:
     R.numbering = _o_num
 
+print("\n── 11. 防重复插图与润色宽容定位 ──")
+from rongke import figure_guard as _FG
+with tempfile.TemporaryDirectory(prefix="fr_nodup_") as td_nd:
+    nd_root = pathlib.Path(td_nd)
+    (nd_root / "fig1.png").write_bytes(b"\x89PNG\r\n")
+    R.save(nd_root, {"entries": [
+        {"id": "fig:fusion", "kind": "figure", "caption": "不同酶系下原生质体融合率与活力对比",
+         "chapter": "1 方法", "claim": "如图 1 所示", "source": "fig1.png", "body": "", "tier": "publish"},
+        {"id": "tab:cmp", "kind": "table", "caption": "典型筛选方法性能与通量综合对照",
+         "chapter": "1 方法", "claim": "见表 1", "source": "(inline)",
+         "body": "| 方法 | 指标 |\n| --- | --- |\n| A | 38% |", "tier": "preview"},
+    ]})
+    # 模拟模型润色微调了图注/表题措辞且删掉了隐藏注释
+    polished_md = (
+        "# 综述\n\n## 1 方法\n\n"
+        "如图 1 所示，效率明显提升，具体见表 1。\n\n"
+        "![图 1](fig1.png)\n"
+        "图 1　不同酶系下原生质体融合率与细胞活力对照\n\n"
+        "表 1　典型筛选方法通量与性能对比汇总\n\n"
+        "| 方法 | 指标 |\n| --- | --- |\n| A | 38% |\n"
+    )
+    clean_nd, rep_nd = _FG.reconcile(polished_md, nd_root)
+    eq(rep_nd["restored"], [], "润色微调图注/表题后不误判丢失，严禁插第二份重复块")
+
+    # 回归：正文呼应句 "表 1 汇总了... [25]。" 与润色后表体去重（不生成第二个 tab:t-...）
+    prose_dup_md = (
+        "# 综述\n\n## 1 方法\n\n"
+        "表 1 汇总了不同培养基对 2-3 h 内 10 mL 菌液发酵产量的影响 [25]。\n\n"
+        "这里还有一段正文分析，隔着很多行才出现真正的表格。\n\n"
+        "表 1　典型筛选方法通量与性能对比汇总（修订版）\n\n"
+        "| 方法 | 指标 |\n| --- | --- |\n| A | 38% |\n"
+    )
+    rep_boot = _FG.ensure_registry(prose_dup_md, nd_root)
+    eq(rep_boot["created"], [], "正文呼应句不抓作表题且相同表体不重复登记")
+    reg_after, _ = R.load(nd_root)
+    eq(len([e for e in reg_after["entries"] if e["kind"] == "table"]), 1,
+       "登记表仍只有原来的 1 张表（零幽灵/重复表）")
+
+    # 回归：`**表 1 | 标题**` 竖线分隔符不得残留进 caption
+    pipe_md = (
+        "# 综述\n\n## 1 方法\n\n"
+        "**表 1 | 中国被毛孢原生质体制备条件比较**\n\n"
+        "| 菌株 | 产量 |\n| --- | --- |\n| ZJB18002 | 4.3e7 |\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="fr_pipe_") as td_pipe:
+        pipe_root = pathlib.Path(td_pipe)
+        rep_pipe = _FG.ensure_registry(pipe_md, pipe_root)
+        eq(len(rep_pipe["created"]), 1, "竖线分隔表题能正常登记")
+        reg_pipe, _ = R.load(pipe_root)
+        eq(reg_pipe["entries"][0]["caption"], "中国被毛孢原生质体制备条件比较",
+           "竖线分隔符 | 被剥离，不残留 '| ' 前缀")
+    eq(clean_nd.count("fig1.png"), 1, "图片仅保留 1 份（零重复图块）")
+    eq(clean_nd.count("| 方法 | 指标 |"), 1, "表格仅保留 1 份（零重复表格）")
+    eq("<!--rk:" in clean_nd, False, "渲染落盘零 <!--rk: 注释残留")
+
 print()
 if _fail:
     print(f"[FAIL] 失败 {_fail} 项")

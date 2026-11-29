@@ -32,9 +32,10 @@ SYSTEM**，之后整场冻结（不每步重算，不破坏前缀缓存）。于
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from .stages import read_skill_text
+from .stages import read_skill_text, strip_frontmatter
 
 BRIEF_TITLE = "【写作前必读 · 内核确定性前置】"
 
@@ -58,26 +59,35 @@ def build_brief(skills: list[str] | tuple[str, ...],
     if not names:
         return empty
 
-    per = max(300, budget // len(names))
+    per = max(240, (budget - 60 - 85 * len(names)) // len(names)) if len(names) > 2 else max(300, budget // len(names))
     parts: list[str] = []
     injected: list[str] = []
+    full_candidates: list[tuple[str, str]] = []
     missing: list[str] = []
     for name in names:
-        txt = read_skill_text(name, limit=per)
-        if not isinstance(txt, str) or not txt.strip() or txt.startswith("⛔"):
+        # 先给足读取额度以跨过较长的 YAML frontmatter（部分技能 frontmatter 超 1 KB），
+        # 剥掉 frontmatter 后再按 per 截断正文，防止正文被 frontmatter 挤空。
+        raw_txt = read_skill_text(name, limit=max(per + 4000, 6000))
+        if not isinstance(raw_txt, str) or not raw_txt.strip() or raw_txt.startswith("⛔"):
             missing.append(name)
             continue
+        is_raw_trunc = bool(re.search(r"\n…（技能过长，已截断，原长 \d+ 字符）\s*$", raw_txt))
+        raw_txt = re.sub(r"\n…（技能过长，已截断，原长 \d+ 字符）\s*$", "", raw_txt)
+        txt = strip_frontmatter(raw_txt).strip()
         # ★ 内核原生技能（KERNEL_SKILLS）直接返回全文、**不理 limit**。
         #   不在这里兜一道，30 条踩坑清单会一口吃满整份预算，后面点名的
         #   技能全被整体截断掉 —— 「挂了却没到模型眼前」的静默失败。
-        if len(txt) > per:
+        is_per_trunc = len(txt) > per
+        if is_per_trunc:
             txt = txt[:per] + "…（入口摘要，已截断；深读用 load_skill）"
         injected.append(name)
-        parts.append(
-            f"── {name}（入口摘要；深读仍用 load_skill(name, file=…)）──\n{txt}")
+        block = f"── {name}（入口摘要；深读仍用 load_skill(name, file=…)）──\n{txt}"
+        parts.append(block)
+        if not is_raw_trunc and not is_per_trunc:
+            full_candidates.append((name, block))
 
     if not parts:
-        return {**empty, "missing": missing}
+        return {**empty, "missing": missing, "full_injected": []}
 
     note = ""
     if missing:
@@ -89,5 +99,7 @@ def build_brief(skills: list[str] | tuple[str, ...],
         #   否则「截断后」反而比预算更长（实测 4000 → 4028，假守门）。
         tail = "\n…（简报超预算，已截断；深读用 load_skill）"
         text = text[:max(0, budget - len(tail))] + tail
+    full_injected = [nm for nm, blk in full_candidates if blk in text]
     return {"text": text, "injected": injected,
+            "full_injected": full_injected,
             "missing": missing, "chars": len(text)}

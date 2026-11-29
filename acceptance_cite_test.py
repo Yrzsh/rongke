@@ -12,8 +12,9 @@ run 59f35cb2b623 交了一篇 288 字、8-10 处引注、写作体检 100/100 �
 """
 import sys
 
-from rongke.contract import TaskContract          # noqa: F401  (保持导入面稳定)
-from rongke.gate import CompletionGate
+from rongke.contract import TaskContract
+from rongke.gate import CompletionClaim, CompletionGate, EvidenceRef
+from rongke.tools import ToolCall, ToolRegistry
 
 FAILS: list[str] = []
 
@@ -68,6 +69,64 @@ for a in NEG:
         ok(f"{a[:20]} → 0 处引注判 pass")
     else:
         bad(f"★ {a[:20]} → {state}")
+
+print()
+print("=== 引文核验改写覆盖：真实任务 seq=159 + verify_citation ===")
+_reg = ToolRegistry()
+_reg.trace.append(ToolCall(
+    id="tc159", seq=159, name="verify_citation", args={"path": "综述.md"},
+    ok=True, ms=12, result='{"ok": true, "verified": 55, "failed": 0}',
+))
+_reg.trace.append(ToolCall(
+    id="tc160", seq=160, name="read_file", args={"path": "notes.txt"},
+    ok=True, ms=5, result="读取了 10 行记录",
+))
+_contract = TaskContract(
+    raw_goal="核验文献", goal="核验文献",
+    deliverables=["综述.md"],
+    acceptance=["每条列出的参考文献真实可查，无编造"],
+    needs_kb=True, needs_writing=False,
+)
+_gate = CompletionGate(_reg, strict_coverage=True)
+
+_r_para = _gate.check(CompletionClaim(
+    summary="完成文献核验", deliverables=["综述.md"],
+    evidence=[EvidenceRef(
+        tool="verify_citation", call_seq=159,
+        acceptance="每条参考文献真实可查、无编造",
+        shows="55/55 条核验通过，0 条失败",
+    )],
+), _contract)
+if _r_para.passed:
+    ok("同义改写（「列出的」省略）+ verify_citation seq=159 → 通过")
+else:
+    bad(f"★ 同义改写未覆盖：{_r_para.reasons}")
+
+_r_tool = _gate.check(CompletionClaim(
+    summary="完成文献核验", deliverables=["综述.md"],
+    evidence=[EvidenceRef(
+        tool="verify_citation", call_seq=159,
+        acceptance="引文核验",
+        shows="55/55 条核验通过",
+    )],
+), _contract)
+if _r_tool.passed:
+    ok("真实可查验收 + verify_citation 工具证据 → 通过")
+else:
+    bad(f"★ verify_citation 工具覆盖失败：{_r_tool.reasons}")
+
+_r_neg = _gate.check(CompletionClaim(
+    summary="只读了笔记", deliverables=["综述.md"],
+    evidence=[EvidenceRef(
+        tool="read_file", call_seq=160,
+        acceptance="目录结构完整",
+        shows="读取了 10 行记录",
+    )],
+), _contract)
+if not _r_neg.passed:
+    ok("负控：无关 read_file + 无关 acceptance 仍被拒绝")
+else:
+    bad("★ 负控失守：无关 read_file 竟放行了参考文献真实可查验收")
 
 print()
 if FAILS:

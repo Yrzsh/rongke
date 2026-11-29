@@ -120,6 +120,10 @@ eq(SH.should_auto_extend("long_review", [], 0), True,
    "长综述无人值守仍自动续（原行为保留）")
 eq(SH.should_auto_extend("writing", ["write_file", "read_file"], 0), True,
    "★ writing 且写过正文、未交付 ⇒ 自动续（R2/R3 的白等被修掉）")
+eq(SH.should_auto_extend("writing", ["paper_studio", "read_file"], 0), True,
+   "★ writing 走 paper_studio 写稿同样支持自动续步")
+eq(SH.should_auto_extend("writing", ["edit_file"], 0), True,
+   "★ writing 走 edit_file 改稿同样支持自动续步")
 eq(SH.should_auto_extend("writing", ["write_file", "deliver_task"], 0), False,
    "已经试过交付 ⇒ 不再自动加步数（不把预算放水）")
 eq(SH.should_auto_extend("writing", ["read_file"], 0), False,

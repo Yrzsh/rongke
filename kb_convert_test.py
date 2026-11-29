@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from rongke.kb_convert import (Conversion, PdfConverter, convert_pdf,  # noqa: E402
-                               ocr_advice, safe_note_name, to_obsidian,
-                               yaml_frontmatter)
+                               extract_multimodal_kb, ocr_advice,
+                               safe_note_name, to_obsidian, yaml_frontmatter)
 
 ok_n = bad_n = skip_n = 0
 
@@ -262,6 +262,44 @@ else:
            src_loop.index("正文没有回传") < src_loop.index("to_obsidian(md"))
     truthy("★ 承重：没有临时文件那套（不许再引入落盘再删）",
            "_kb_tmp_" not in src_loop)
+
+print()
+print("=" * 78)
+print("G · 纯函数层：多模态知识库抽取 extract_multimodal_kb（Markdown / XML / 空文本）")
+print("=" * 78)
+_mm_md = (
+    "# 1 材料与方法\n"
+    "优化培养基使多糖产量达到 15.6 g/L（p < 0.01），相比对照提升 42.3%。\n\n"
+    "表1 不同碳源发酵结果\n"
+    "| 碳源 | 产量(g/L) |\n"
+    "| --- | --- |\n"
+    "| 葡萄糖 | 15.6 |\n\n"
+    "![工艺流程图](flow.png)\n"
+    "图1 发酵工艺路线图\n"
+)
+mm_ok = extract_multimodal_kb(_mm_md, doc_id="doc_mm")
+_mods = mm_ok.get("modalities") or {}
+check("extract_multimodal_kb Markdown 判 ok=True", mm_ok.get("ok"), True)
+truthy("抽取至少 1 个章节", len(_mods.get("text_sections") or []) >= 1)
+truthy("抽取至少 1 张表格", len(_mods.get("tables") or []) >= 1)
+truthy("抽取图注/图片", len(_mods.get("figures") or []) >= 1)
+truthy("抽取出定量指标", any("15.6" in str(m.get("value") or m) or "42.3%" in str(m.get("value") or m)
+                          for m in (_mods.get("metrics") or [])))
+truthy("生成多模态 kb_cards", len(mm_ok.get("kb_cards") or []) >= 2)
+
+_mm_xml = (
+    "<article><body><sec><title>Results</title><p>AUC reached 0.94 with 95% CI.</p></sec>"
+    "<table-wrap><label>Table 1</label><caption><p>Metrics</p></caption>"
+    "<table><tr><th>Model</th><th>AUC</th></tr><tr><td>Ours</td><td>0.94</td></tr></table></table-wrap>"
+    "<fig><label>Fig. 1</label><caption><p>Architecture overview</p></caption></fig>"
+    "</body></article>"
+)
+mm_xml = extract_multimodal_kb(_mm_xml, doc_id="doc_xml")
+_xml_mods = mm_xml.get("modalities") or {}
+check("XML table-wrap 抽取", len(_xml_mods.get("tables") or []), 1)
+check("XML fig 抽取", len(_xml_mods.get("figures") or []), 1)
+mm_empty = extract_multimodal_kb("", doc_id="empty")
+check("负控：空文本不误报 ok=True", mm_empty.get("ok"), False)
 
 print()
 print("=" * 78)

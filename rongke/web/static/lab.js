@@ -16,8 +16,10 @@
                               disclosed_at:'', first_public:'', claimsText:''},
                  plateDraft:{wells:'', high:'A1-A6', low:'H1-H6', min_controls:'4', batch:'', strain:''},
                  plateResult:null,
-                 planDraft:'', planTitle:'', planStart:'', planDays:3, parsedPlan:null,
+                 planDraft:'', planTitle:'', planStart:'', planDays:3, parsedPlan:null, parsedAudit:null,
+                 handoffPack:null, handoffTarget:'', rawMd:false,
                  progressEditId:null};
+  let lastPaintedTab = 'plan';
   const q = s => document.querySelector(s);
   const text = v => String(v == null ? '' : v);
   const esc = v => text(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -48,6 +50,30 @@
     ['unscheduled', '未定截止日', 'neutral'],
   ];
 
+  function canRepaintQuietly(){
+    const act=document.activeElement;
+    if(!act) return true;
+    const page=q('#labPage');
+    if(!page||!page.contains(act)) return true;
+    const tag=act.tagName;
+    return tag!=='INPUT' && tag!=='TEXTAREA' && tag!=='SELECT';
+  }
+  function notifyOk(msg){
+    state.notice=msg;
+    if(typeof window.rkToast==='function') window.rkToast(msg,'ok');
+    if(typeof window.refreshRkHub==='function') window.refreshRkHub();
+  }
+  function notifyErr(msg){
+    state.error=msg;
+    if(typeof window.rkToast==='function') window.rkToast(msg,'err');
+  }
+  function renderMdBlock(rawText, extraCls, idAttr){
+    const idStr=idAttr?(' id="'+esc(idAttr)+'"'):'';
+    if(!state.rawMd && typeof md==='function'){
+      return '<div class="rk-mdview '+esc(extraCls||'lb-report')+'"'+idStr+'>'+md(rawText||'')+'</div>';
+    }
+    return '<pre class="'+esc(extraCls||'lb-report')+'"'+idStr+'>'+esc(rawText||'')+'</pre>';
+  }
   function errBox(e){ return '<div class="lb-error">'+esc(e && e.message || e)+'</div>'; }
   function fmtRich(s){
     return esc(s)
@@ -60,9 +86,10 @@
     if(Math.abs(n)>=1000||(Math.abs(n)>0&&Math.abs(n)<0.001)) return n.toExponential(2);
     return String(Number(n.toPrecision(4)));
   }
-  function switchToTask(promptText){
+  function switchToTask(promptText, presetId, presetReason){
     if(!promptText) return;
     if(typeof setMentor==='function') setMentor(true);
+    if(typeof window.setPreset==='function') window.setPreset(presetId||'', presetReason||'');
     const goal=q('#goal');
     if(goal){
       goal.value=promptText;
@@ -86,8 +113,8 @@
         ta.remove();
       }
       if(!copied) throw new Error('浏览器未授权剪贴板，请手动选中文本复制。');
-      state.notice=okMsg||'已复制到剪贴板。';
-    }catch(e){ state.error='复制失败：'+e.message; }
+      notifyOk(okMsg||'已复制到剪贴板。');
+    }catch(e){ notifyErr('复制失败：'+e.message); }
     paint();
   }
 
@@ -103,6 +130,8 @@
       if(prevSlug !== state.slug){
         state.plateResult=null;
         state.methodsData=null;
+        state.handoffPack=null;
+        state.handoffTarget='';
       }
       paint();
       if(state.slug){
@@ -120,12 +149,12 @@
       const d=await api('/api/methods?slug='+encodeURIComponent(targetSlug));
       if(seq===state.methodsSeq && targetSlug===state.slug){
         state.methodsData=d;
-        paint();
+        if(state.tab==='methods'||state.tab==='analysis'||canRepaintQuietly()) paint();
       }
     }catch(e){
       if(seq===state.methodsSeq && targetSlug===state.slug){
         state.methodsData={error:e.message, methods:[], md:''};
-        paint();
+        if(state.tab==='methods'||state.tab==='analysis'||canRepaintQuietly()) paint();
       }
     }
   }
@@ -149,12 +178,12 @@
         body:JSON.stringify(Object.assign({slug:state.slug},fields))});
       if(d.ok===false||d.error) throw new Error(d.error||'记录失败');
       const ev=d.event||{};
-      state.notice = fields.kind==='retract'
+      notifyOk(fields.kind==='retract'
         ? '已作废 #'+text(ev.target_seq)+'，并读回核验。原始行仍在台账里。'
-        : '已记录 #'+text(ev.seq)+' '+(KIND_CN[ev.kind]||ev.kind)+'，并读回核验（verified='+d.verified+'）。';
+        : '已记录 #'+text(ev.seq)+' '+(KIND_CN[ev.kind]||ev.kind)+'，并读回核验（verified='+d.verified+'）。');
       state.retractSeq=null; state.progressEditId=null;
       await load(state.slug, true);
-    }catch(e){ state.error=e.message; paint(); }
+    }catch(e){ notifyErr(e.message); paint(); }
     finally{ state.busy=false; }
   }
 
@@ -179,14 +208,17 @@
       if(d.ok===false||d.error) throw new Error(d.error||'实验计划处理失败');
       if(previewOnly){
         state.parsedPlan=d.parsed;
+        state.parsedAudit=d.plan_audit||null;
         paint();
       }else{
-        state.parsedPlan=null; state.planDraft=''; state.planTitle='';
-        state.notice='已按课题「'+state.slug+'」接收计划 '+text(d.plan_id)+'：创建 '+
-          (d.experiments||[]).length+' 个实验步骤，自动排定 '+(d.todos||[]).length+' 项跟进任务（verified='+d.verified+'）。';
+        state.parsedPlan=null; state.parsedAudit=null; state.planDraft=''; state.planTitle='';
+        const pa=d.plan_audit||{};
+        const auditMsg=(pa.score!=null)?('，设计严谨度 '+pa.score+'/100'):'';
+        notifyOk('已按课题「'+state.slug+'」接收计划 '+text(d.plan_id)+'：创建 '+
+          (d.experiments||[]).length+' 个实验步骤，自动排定 '+(d.todos||[]).length+' 项跟进任务（verified='+d.verified+auditMsg+'）。');
         await load(state.slug, true);
       }
-    }catch(e){ state.error=e.message; paint(); }
+    }catch(e){ notifyErr(e.message); paint(); }
     finally{ state.busy=false; }
   }
 
@@ -201,8 +233,10 @@
       const d=await api('/api/topic',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action:'use',slug,title,question})});
       if(d.ok===false||d.error) throw new Error(d.error||'建课题失败');
-      state.slug=slug; await load(slug);
-    }catch(e){ state.error=e.message; paint(); }
+      state.slug=slug;
+      notifyOk('已创建课题「'+(title||slug)+'」');
+      await load(slug, true);
+    }catch(e){ notifyErr(e.message); paint(); }
     finally{ state.busy=false; }
   }
 
@@ -233,41 +267,83 @@
     const batches=Object.values(st.batches||{});
     const running=batches.filter(b=>b.status!=='done').length;
     const todos=Object.values(st.todos||{}).filter(t=>t.status!=='closed').length;
+    const gapsN=(state.data.gaps||[]).length;
     const cells=[
-      ['总体进度', pct+'%'],
-      ['实验步骤', (cnt.experiments_done||0)+'/'+(cnt.experiments_total||0)],
-      ['待办/跟进', todos+(cnt.overdue_total?'（逾期 '+cnt.overdue_total+'）':'')],
-      ['菌株', Object.keys(st.strains||{}).length],
-      ['批次', batches.length+'（进行中 '+running+'）'],
-      ['定量 / 缺口', (st.measures||[]).length+' / '+(state.data.gaps||[]).length],
+      ['总体进度', pct+'%', '已完成 '+(cnt.experiments_done||0)+'/'+(cnt.experiments_total||0), 'plan', pct>=80?'ok':''],
+      ['实验步骤', (cnt.experiments_done||0)+'/'+(cnt.experiments_total||0), '进行中 '+(cnt.experiments_running||0)+(cnt.experiments_blocked?' · 受阻 '+cnt.experiments_blocked:''), 'plan', cnt.experiments_blocked?'err':''],
+      ['待办与跟进', String(todos), cnt.overdue_total?('已逾期 '+cnt.overdue_total+' 项'):'按期推进中', 'plan', cnt.overdue_total?'warn':''],
+      ['实验对象 / 批次', String(Object.keys(st.strains||{}).length), '批次 '+batches.length+'（在途 '+running+'）', 'results', ''],
+      ['定量与缺口', String((st.measures||[]).length), gapsN?('待补缺口 '+gapsN+' 项'):'暂无定量缺口', 'analysis', gapsN?'warn':'ok'],
     ];
     return '<div class="lb-progwrap"><div class="lb-progbar"><i style="width:'+pct+'%"></i></div>'+
       '<div class="lb-progmeta"><span>课题 <b>'+html(state.slug)+'</b> 总体实验进度 <b>'+pct+'%</b></span>'+
       '<span>进行中实验 '+(cnt.experiments_running||0)+' · 受阻 '+(cnt.experiments_blocked||0)+' · 逾期跟进 '+(cnt.overdue_total||0)+'</span></div></div>'+
-      '<div class="lb-summary">'+cells.map(c=>'<div class="lb-stat"><b>'+html(c[1])+'</b><span>'+c[0]+'</span></div>').join('')+
-      (st.n_retracted?'<div class="lb-stat lb-stat-muted"><b>'+st.n_retracted+'</b><span>已作废</span></div>':'')+'</div>';
+      '<div class="lb-summary">'+cells.map(c=>
+        '<button type="button" class="lb-stat" data-jump-tab="'+c[3]+'"'+(c[4]?' data-tone="'+c[4]+'"':'')+' title="点击切换到对应工作面">'+
+          '<span>'+c[0]+'</span><b>'+html(c[1])+'</b><small>'+html(c[2])+'</small>'+
+        '</button>'
+      ).join('')+
+      (st.n_retracted?'<button type="button" class="lb-stat lb-stat-muted" data-jump-tab="results"><span>已作废记录</span><b>'+st.n_retracted+'</b><small>保留于不可变台账</small></button>':'')+'</div>';
   }
 
   function planImportBox(){
     const today=state.planStart || new Date().toISOString().slice(0,10);
     const parsed=state.parsedPlan;
+    const pa=state.parsedAudit;
     let pv='';
     if(parsed && parsed.steps){
-      pv='<div class="lb-parsed"><b>解析预览：'+html(parsed.title)+'（共 '+parsed.steps.length+' 步，预计至 '+html(parsed.target_date||'')+'）</b>'+
-        '<ol>'+parsed.steps.map(s=>'<li><b>'+html(s.title)+'</b>'+(s.phase?' <small>['+html(s.phase)+']</small>':'')+
-        ' <small>起始 '+html(s.started)+' → 截止 '+html(s.due)+' · 跟进 '+html(s.follow_up_at)+'</small></li>').join('')+'</ol></div>';
+      const paBadge = (pa && pa.score!=null)
+        ? ' <span class="lb-tag" data-tone="'+(pa.ready?'ok':pa.p0_count?'err':'warn')+'">设计体检 '+esc(pa.score)+'/100</span>'
+        : '';
+      const paIssues = (pa && pa.issues && pa.issues.length)
+        ? '<ul class="lb-audit-list">'+pa.issues.slice(0,5).map(i=>
+            '<li><span class="lb-tag" data-tone="'+(i.severity==='P0'?'err':i.severity==='P1'?'warn':'info')+'">'+esc(i.severity)+'</span> '+
+            '<b>'+esc(i.what)+'</b><small> → '+esc(i.fix)+'</small></li>').join('')+'</ul>'
+        : '';
+      pv='<div class="lb-parsed"><div><b>解析预览：'+html(parsed.title)+'（共 '+parsed.steps.length+' 步，预计至 '+html(parsed.target_date||'')+'）</b>'+paBadge+'</div>'+
+        '<ol>'+parsed.steps.map(s=>{
+          const meta=[];
+          if(s.controls) meta.push('对照：'+s.controls);
+          if(s.n) meta.push(s.n);
+          if(s.method_id) meta.push('方法：'+s.method_id+(s.method_version?'@v'+s.method_version:''));
+          if(s.acceptance) meta.push('判据：'+s.acceptance);
+          return '<li><b>'+html(s.title)+'</b>'+(s.phase?' <small>['+html(s.phase)+']</small>':'')+
+            ' <small>起始 '+html(s.started)+' → 截止 '+html(s.due)+' · 跟进 '+html(s.follow_up_at)+'</small>'+
+            (meta.length?'<div><small class="lb-design-meta">'+meta.map(m=>'<span class="lb-code">'+html(m)+'</span>').join(' ')+'</small></div>':'')+
+            '</li>';
+        }).join('')+'</ol>'+paIssues+'</div>';
     }
-    return '<div class="lb-section"><h3>接收实验计划并自动排期<span class="lb-sub">贴入编号步骤/Day 1-3/预计天数，自动拆成实验与随访日程</span></h3>'+
+    return '<div class="lb-section"><h3>接收实验计划并自动排期<span class="lb-sub">自动抽取对照 / 重复 n / 方法版本 / 前置依赖 / 判据，并在入账前预检严谨性</span></h3>'+
       '<div class="lb-form">'+
-      '<label>计划名称（可空，默认取首行）<input id="lbPlanTitle" value="'+html(state.planTitle)+'" placeholder="如 第一阶段发酵优化计划"></label>'+
+      '<label>计划名称（可空，默认首行）<input id="lbPlanTitle" value="'+html(state.planTitle)+'" placeholder="如 第一阶段条件优化与验证计划"></label>'+
       '<label>起始日期<input id="lbPlanStart" type="date" value="'+html(today)+'"></label>'+
-      '<label>默认跟进间隔（天）<input id="lbPlanDays" type="number" min="1" max="60" value="'+html(state.planDays||3)+'"></label>'+
-      '<label class="lb-wide">实验计划全文<textarea id="lbPlanText" rows="4" placeholder="例如：\n1. 完成亲本与融合子核相染色阳性对照（预计 2 天）\n2. 摇瓶液体发酵并每 24h 取样测得率（Day 3-7）\n3. 测定甘露醇与腺苷含量（预计 3 天，关键）">'+html(state.planDraft)+'</textarea></label>'+
+      '<label>跟进间隔（天）<input id="lbPlanDays" type="number" min="1" max="60" value="'+html(state.planDays||3)+'"></label>'+
+      '<label class="lb-wide">实验计划全文<textarea id="lbPlanText" rows="5" placeholder="例如：\n1. 完成阴性/阳性对照标定（Day 1-2；对照：空白缓冲液 + 野生型阳性对照；n=3；方法：peg@v1；判据：复孔 CV <= 15%）\n2. 主实验条件梯度处理与定量测定（Day 3-6；依赖 E01；对照：溶剂对照 + 文献基准组；n=4；指标：growth_rate,biomass；判据：Z\' >= 0.5）">'+html(state.planDraft)+'</textarea></label>'+
       '<div class="lb-actions lb-wide">'+
-        '<button class="mini" id="lbPlanParse" type="button">预览解析</button>'+
+        '<button class="mini" id="lbPlanDemo" type="button">填入严谨示范</button>'+
+        '<button class="mini" id="lbPlanParse" type="button">预览解析与严谨性预检</button>'+
         '<button class="mini pri" id="lbPlanImport" type="button" '+(live()?'disabled':'')+'>接收并排期入账</button>'+
         '<span class="lb-note">入账后写入当前课题的 LAB.jsonl，可在下方随时更新进度或改期。</span>'+
       '</div></div>'+pv+'</div>';
+  }
+
+  function planAuditBox(){
+    const pa=(state.data&&state.data.plan_audit)||{};
+    if(!pa.exists) return '';
+    const tone=pa.ready?'ok':(pa.p0_count?'err':'warn');
+    const issues=pa.issues||[];
+    const rows=issues.length
+      ? '<ul class="lb-audit-list">'+issues.map(i=>
+          '<li><span class="lb-tag" data-tone="'+(i.severity==='P0'?'err':i.severity==='P1'?'warn':'info')+'">'+esc(i.severity)+'</span> '+
+          '<b>'+esc(i.what)+'</b><small> → 建议：'+esc(i.fix)+'</small></li>').join('')+'</ul>'
+      : '<div class="lb-note">✔ 所有进行中/计划中实验的对照设置、重复数 n、方法版本与依赖均已对齐。</div>';
+    return '<div class="lb-section" id="lbPlanAuditBox"><h3>实验方案严谨性体检'+
+      '<span class="lb-tag" data-tone="'+tone+'">评分 '+esc(pa.score)+'/100</span>'+
+      '<span class="lb-sub">'+esc(pa.summary||'')+'</span></h3>'+
+      rows+
+      '<div class="lb-actions" style="margin-top:10px">'+
+        '<button type="button" class="mini pri" id="lbAskPlanAudit">请导师按实验设计标准审查此方案</button>'+
+      '</div></div>';
   }
 
   function scheduleBoard(){
@@ -324,6 +400,7 @@
   function planBody(){
     const d=state.data, st=d.state||{};
     let h=summary();
+    h+=planAuditBox();
     h+=planImportBox();
     h+=scheduleBoard();
 
@@ -422,12 +499,18 @@
         '<label class="lb-wide">观察<textarea id="lbObsNote" rows="2" maxlength="600" placeholder="如 菌落白色、气生菌丝稀疏"></textarea></label>';
     }else if(state.formKind==='experiment'){
       const today=new Date().toISOString().slice(0,10);
+      const mList=(state.methodsData&&state.methodsData.methods)||[];
+      const mdl='<datalist id="lbExpMethodOpts">'+mList.map(m=>'<option value="'+html(m.id)+'@v'+html((m.latest&&m.latest.version)||1)+'">'+html(m.title)+'</option>').join('')+'</datalist>';
       f+='<label>实验名称<input id="lbExpTitle" maxlength="200" placeholder="如 验证酶解时间梯度"></label>'+
         '<label>所属阶段<input id="lbExpPhase" maxlength="80" placeholder="如 阶段一（可空）"></label>'+
         '<label>起始日<input id="lbExpStart" type="date" value="'+today+'"></label>'+
         '<label>截止/跟进日<input id="lbExpDue" type="date"></label>'+
         '<label>优先级<select id="lbExpPrio"><option value="normal">普通</option><option value="high">关键优先</option><option value="low">低</option></select></label>'+
-        '<label class="lb-wide">操作要点 / 预期结果<input id="lbExpProto" maxlength="600" placeholder="可空"></label>';
+        '<label>对照设置 (controls)<input id="lbExpCtrl" maxlength="300" placeholder="如 空白+阳性对照"></label>'+
+        '<label>重复数 n<input id="lbExpN" maxlength="40" placeholder="如 n=3"></label>'+
+        '<label>绑定方法 (method_id)<input id="lbExpMethod" list="lbExpMethodOpts" maxlength="60" placeholder="如 peg@v2（可空）"></label>'+
+        '<label class="lb-wide">操作要点 / 合格判据<input id="lbExpProto" maxlength="600" placeholder="操作步骤要点（可空）"></label>'+
+        '<label class="lb-wide">过线/质控判据 (acceptance)<input id="lbExpAccept" maxlength="300" placeholder="如 复孔 CV <= 15%，Z\' >= 0.5（可空）"></label>'+mdl;
     }else if(state.formKind==='progress'){
       const opts=trackIds.map(i=>'<option value="'+html(i)+'">'+html(i)+'</option>').join('');
       f+='<label>对象编号<select id="lbProgId">'+(opts||'<option value="">（先建实验或待办）</option>')+'</select></label>'+
@@ -534,12 +617,43 @@
     else if(rp.error) h+=errBox(rp.error);
     else{
       h+='<div class="lb-actions"><button class="mini pri" id="lbAskAdvisor">请导师诊断此报告</button>'+
+        '<button type="button" class="mini" data-lb-toggle-raw="1">'+(state.rawMd?'排版预览':'源码')+'</button>'+
+        '<button type="button" class="mini" data-lb-desk="report">右栏展开</button>'+
         '<button class="mini" id="lbCopyMd">复制 Markdown</button>'+
         '<button class="mini" id="lbDlMd">下载 LAB.md</button>'+
         '<button class="mini" id="lbDlCsv">下载 LAB.csv</button></div>'+
-        '<pre class="lb-report">'+esc(rp.md)+'</pre>';
+        renderMdBlock(rp.md, 'lb-report');
     }
     h+='</div>';
+
+    h+='<div class="lb-section"><h3>全生态联动与下游交付直通车<span class="lb-sub">直接将台账定量均值 ± SD(n) 与最新方法参数送往证据表 / 论文写作 / 组会 PPT / 机制图</span></h3>'+
+      '<div class="lb-handoff-grid">'+
+        '<button type="button" class="mini lb-hcard" id="lbSyncEvidence" '+(live()||state.busy?'disabled':'')+'>'+
+          '<b>同步实测证据到 EVIDENCE.md</b>'+
+          '<small>按起止标记原地刷新定量均值 ± SD(n) 与方法参数</small>'+
+        '</button>'+
+        '<button type="button" class="mini lb-hcard" id="lbHandoffMs" data-active="'+(state.handoffTarget==='manuscript'?'1':'0')+'">'+
+          '<b>编译论文数据与方法包 → 写论文</b>'+
+          '<small>对齐大纲供数章节、Materials & Methods 与实测基线</small>'+
+        '</button>'+
+        '<button type="button" class="mini lb-hcard" id="lbHandoffGm" data-active="'+(state.handoffTarget==='group_meeting'?'1':'0')+'">'+
+          '<b>编译组会汇报包 → 组会 PPT / 预演</b>'+
+          '<small>聚合实验进度、逾期跟进、阻塞卡点与汇报提示</small>'+
+        '</button>'+
+        '<button type="button" class="mini lb-hcard" id="lbHandoffDiag" data-active="'+(state.handoffTarget==='diagram'?'1':'0')+'">'+
+          '<b>提取实验路径 → 生成机制图</b>'+
+          '<small>抽出处理变量、指标梯度与步骤 DAG 供 AI 画图</small>'+
+        '</button>'+
+      '</div>'+
+      (state.handoffPack
+        ? '<div class="lb-parsed" style="margin-top:12px"><div class="lb-pathead"><b>'+esc(state.handoffPack.title||'生态数据包')+'</b>'+
+          '<div class="lb-actions"><button type="button" class="mini pri" id="lbLaunchHandoff">带入主对话立即执行 →</button>'+
+          '<button type="button" class="mini" data-lb-toggle-raw="1">'+(state.rawMd?'排版预览':'源码')+'</button>'+
+          '<button type="button" class="mini" data-lb-desk="handoff">右栏展开</button>'+
+          '<button type="button" class="mini" id="lbCopyHandoff">复制数据包</button></div></div>'+
+          renderMdBlock(state.handoffPack.md||'', 'lb-report')+'</div>'
+        : '')+
+      '</div>';
 
     h+='<div class="lb-section"><h3>方法与专利台账导出（METHODS.md）<span class="lb-sub">与方法版本、参数出处及专利线索单源同步</span></h3>';
     const mdData=state.methodsData;
@@ -548,9 +662,11 @@
     else{
       const mmd=text(mdData.md);
       h+='<div class="lb-actions">'+
+        (mmd?'<button type="button" class="mini" data-lb-toggle-raw="1">'+(state.rawMd?'排版预览':'源码')+'</button>':'')+
+        (mmd?'<button type="button" class="mini" data-lb-desk="methods">右栏展开</button>':'')+
         '<button class="mini" id="lbCopyMethodsMd"'+(mmd?'':' disabled')+'>复制 METHODS.md</button>'+
         '<button class="mini" id="lbDlMethodsMd"'+(mmd?'':' disabled')+'>下载 METHODS.md</button></div>'+
-        (mmd?'<pre class="lb-report" id="lbMethodsMdView">'+esc(mmd)+'</pre>':'<div class="lb-empty">当前课题还没有 METHODS.md 内容。</div>');
+        (mmd?renderMdBlock(mmd, 'lb-report', 'lbMethodsMdView'):'<div class="lb-empty">当前课题还没有 METHODS.md 内容。</div>');
     }
     h+='</div>';
     return h;
@@ -777,6 +893,23 @@
         }).join('')+'</ul></div>'
       : '';
 
+    const vd=m.version_diff||{};
+    let diffHtml='';
+    if(vd.has_diff && (vd.param_diffs||[]).length){
+      const changedRows=vd.param_diffs.map(pd=>{
+        const stTag=pd.status==='added'?'<span class="lb-tag" data-tone="ok">新增</span>'
+          :pd.status==='removed'?'<span class="lb-tag" data-tone="err">删除</span>'
+          :pd.status==='changed'?'<span class="lb-tag" data-tone="warn">变更</span>'
+          :'<span class="lb-tag" data-tone="neutral">不变</span>';
+        return '<tr><td><b>'+esc(pd.name)+'</b></td><td>'+stTag+'</td>'+
+          '<td>'+esc(pd.old_value||'—')+(pd.old_src?' <small>['+esc(pd.old_src)+']</small>':'')+'</td>'+
+          '<td>'+esc(pd.new_value||'—')+(pd.new_src?' <small>['+esc(pd.new_src)+']</small>':'')+'</td></tr>';
+      }).join('');
+      diffHtml='<details class="lb-details lb-diffbox" open style="margin:10px 0"><summary>版本差异对比（v'+esc(vd.v_a)+' → v'+esc(vd.v_b)+' · 改动参数 '+esc(vd.changed_count||0)+' 项）</summary>'+
+        (vd.what_changed?'<div class="lb-note" style="margin:6px 0">改动说明：'+esc(vd.what_changed)+'</div>':'')+
+        '<div class="lb-tablewrap" style="margin-top:6px"><table class="lb-table lb-ptable"><thead><tr><th>参数</th><th>状态</th><th>v'+esc(vd.v_a)+'</th><th>v'+esc(vd.v_b)+'</th></tr></thead><tbody>'+changedRows+'</tbody></table></div></details>';
+    }
+
     return '<article class="lb-mcard" data-mid="'+esc(m.id)+'">'+
       '<div class="lb-mhead">'+
         '<div class="lb-mtitle"><code class="lb-code">'+esc(m.id)+'</code> <b>'+esc(m.title)+'</b> '+
@@ -798,6 +931,7 @@
       (m.differs_from && m.differs_from.length ? ' · 区别于：'+m.differs_from.map(x=>'<code class="lb-code">'+esc(x)+'</code>').join(' ') : '')+
       '</div>'+
       patHtml+
+      diffHtml+
       '<div class="lb-vlist">'+versHtml+'</div>'+
       obsHtml+
     '</article>';
@@ -809,7 +943,14 @@
     if(md.error) return errBox(md.error);
     const methods=md.methods||[];
     const originsMap=md.origins||{};
-    let h='<div class="lb-section"><h3>录入与迭代方法 / 专利线索<span class="lb-sub">参数必须带出处（kb: / user / design / std:）；版本号不可复用</span></h3>';
+    const patAlerts=md.patent_alerts||[];
+    let h='';
+    if(patAlerts.length){
+      h+='<div class="lb-patwarn" data-tone="'+(patAlerts.some(a=>a.severity==='high')?'err':'warn')+'" style="margin-bottom:14px">'+
+        '<b>⚠ 投稿/公开前专利新颖性守卫（'+patAlerts.length+' 项提醒）</b><ul style="margin:4px 0 0;padding-left:18px">'+
+        patAlerts.map(a=>'<li>'+esc(a.message)+'</li>').join('')+'</ul></div>';
+    }
+    h+='<div class="lb-section"><h3>录入与迭代方法 / 专利线索<span class="lb-sub">参数必须带出处（kb: / user / design / std:）；版本号不可复用</span></h3>';
     h+=methodForm(methods);
     h+='</div>';
 
@@ -831,6 +972,97 @@
     d.min_controls=val('#lbPlateMinCtrl', d.min_controls);
     d.strain=val('#lbPlateStrain', d.strain);
     d.batch=val('#lbPlateBatch', d.batch);
+  }
+
+  function parseWellsForGrid(raw){
+    const wells={}, ROWS='ABCDEFGH';
+    const src=text(raw).trim();
+    if(!src) return wells;
+    const kv=/\b([A-Ha-h])(1[0-2]|0?[1-9])\s*[=:]\s*([^\s,;]+)/g;
+    let m, hitKv=false;
+    while((m=kv.exec(src))!==null){
+      hitKv=true;
+      const wid=m[1].toUpperCase()+String(parseInt(m[2],10));
+      wells[wid]=m[3].trim();
+    }
+    if(hitKv) return wells;
+    const lines=src.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    for(let r=0; r<Math.min(lines.length,8); r++){
+      let cols=lines[r].split(/[\s,;|\t]+/).filter(Boolean);
+      if(cols.length && cols[0].toUpperCase()===ROWS[r]) cols=cols.slice(1);
+      for(let c=0; c<Math.min(cols.length,12); c++){
+        wells[ROWS[r]+String(c+1)]=cols[c];
+      }
+    }
+    return wells;
+  }
+  function expandWellSpec(spec){
+    const out=new Set();
+    const parts=text(spec).split(/[,;\s]+/).filter(Boolean);
+    for(const p of parts){
+      const rm=/^([A-Ha-h])(1[0-2]|0?[1-9])[-:]([A-Ha-h])(1[0-2]|0?[1-9])$/i.exec(p.trim());
+      if(rm){
+        const r1=rm[1].toUpperCase().charCodeAt(0), c1=parseInt(rm[2],10);
+        const r2=rm[3].toUpperCase().charCodeAt(0), c2=parseInt(rm[4],10);
+        for(let r=Math.min(r1,r2); r<=Math.max(r1,r2); r++){
+          for(let c=Math.min(c1,c2); c<=Math.max(c1,c2); c++){
+            out.add(String.fromCharCode(r)+String(c));
+          }
+        }
+        continue;
+      }
+      const sm=/^([A-Ha-h])(1[0-2]|0?[1-9])$/i.exec(p.trim());
+      if(sm) out.add(sm[1].toUpperCase()+String(parseInt(sm[2],10)));
+    }
+    return out;
+  }
+  function renderPlateGrid(wellsRaw, res){
+    const map=parseWellsForGrid(wellsRaw);
+    const keys=Object.keys(map);
+    if(!keys.length) return '';
+    const rep=res.report||{};
+    const missSet=new Set((rep.missing||[]).map(x=>text(x).split(':')[0].trim().toUpperCase()));
+    const censSet=new Set((rep.censored||[]).map(x=>text(x).split(':')[0].trim().toUpperCase()));
+    const highSet=new Set((res.high||[]).map(x=>text(x).toUpperCase()));
+    const lowSet=new Set((res.low||[]).map(x=>text(x).toUpperCase()));
+    if(!highSet.size) expandWellSpec(state.plateDraft.high).forEach(x=>highSet.add(x));
+    if(!lowSet.size) expandWellSpec(state.plateDraft.low).forEach(x=>lowSet.add(x));
+    const nums=[];
+    keys.forEach(k=>{
+      if(!missSet.has(k)&&!censSet.has(k)){
+        const v=Number(map[k]);
+        if(Number.isFinite(v)) nums.push(v);
+      }
+    });
+    const minV=nums.length?Math.min(...nums):0, maxV=nums.length?Math.max(...nums):1;
+    const span=(maxV-minV)>1e-9?(maxV-minV):1;
+    const ROWS='ABCDEFGH';
+    let h='<div class="lb-plate-mapwrap"><div class="lb-plate-maphead"><b>96 孔板孔位状态与热力分布</b>'+
+      '<span class="lb-plate-legend"><i><em data-wk="high"></em>阳性 (high)</i><i><em data-wk="low"></em>阴性 (low)</i><i><em data-wk="sample"></em>样本</i><i><em data-wk="missing"></em>缺失 missing</i><i><em data-wk="censored"></em>删失 censored</i></span></div>'+
+      '<div class="lb-plate-map"><span class="lb-pm-corner"></span>';
+    for(let c=1;c<=12;c++) h+='<span class="lb-pm-col">'+c+'</span>';
+    for(let r=0;r<8;r++){
+      const rowCh=ROWS[r];
+      h+='<span class="lb-pm-row">'+rowCh+'</span>';
+      for(let c=1;c<=12;c++){
+        const wid=rowCh+c, rawVal=map[wid];
+        let wk='empty', pct=0, showVal='';
+        if(rawVal!==undefined){
+          if(missSet.has(wid)||/^(nan|na|inf|-inf|null)$/i.test(rawVal)){ wk='missing'; showVal='×'; }
+          else if(censSet.has(wid)||/^(nd|bql|[<>])/i.test(rawVal)){ wk='censored'; showVal='~'; }
+          else{
+            const nv=Number(rawVal);
+            pct=Number.isFinite(nv)?Math.max(12,Math.min(100,Math.round(((nv-minV)/span)*88+12))):40;
+            wk=highSet.has(wid)?'high':(lowSet.has(wid)?'low':'sample');
+            showVal=Number.isFinite(nv)?(Math.abs(nv)>=10?nv.toFixed(0):nv.toFixed(1)):rawVal.slice(0,3);
+          }
+        }
+        const grpTxt=highSet.has(wid)?' [high]':(lowSet.has(wid)?' [low]':'');
+        const tip=wid+grpTxt+' = '+(rawVal!==undefined?rawVal:'未填');
+        h+='<span class="lb-well" data-wk="'+wk+'" style="--pct:'+pct+'%" title="'+esc(tip)+'">'+esc(showVal)+'</span>';
+      }
+    }
+    return h+'</div></div>';
   }
 
   function plateReportCard(res){
@@ -883,7 +1115,8 @@
 
     return '<div class="lb-section"><h3>质控结果报告<span class="lb-sub">阳性孔 '+esc((res.high||[]).join(', '))+' · 阴性孔 '+esc((res.low||[]).join(', '))+'</span></h3>'+
       '<div class="lb-plate-banner" data-pass="'+(passed?'1':'0')+'">'+fmtRich(bannerTxt)+'</div>'+
-      '<div class="lb-summary">'+stats.map(s=>'<div class="lb-stat"><b>'+esc(s[1])+'</b><span>'+esc(s[0])+' <small>('+esc(s[2])+')</small></span></div>').join('')+'</div>'+
+      '<div class="lb-summary">'+stats.map(s=>'<div class="lb-stat"><span>'+esc(s[0])+'</span><b>'+esc(s[1])+'</b><small>'+esc(s[2])+'</small></div>').join('')+'</div>'+
+      renderPlateGrid(state.plateDraft.wells, res)+
       '<div class="lb-tablewrap"><table class="lb-table"><thead><tr><th>对照组</th><th>有效孔 n</th><th>均值</th><th>SD</th><th>CV%</th><th>数值范围</th><th>复孔 CV (≤15%)</th></tr></thead><tbody>'+gRows+'</tbody></table></div>'+
       '<div class="lb-plate-diag">'+
         '<div class="lb-plate-box"><b>空间诊断</b>'+
@@ -935,7 +1168,7 @@
       if(d.ok===false||d.error) throw new Error(d.error||'方法记录失败');
       const ev=d.event||{};
       const mdVer=d.md_sync && d.md_sync.verified;
-      state.notice='已记录方法事件 #'+text(ev.seq||'')+'（'+text(ev.kind||'')+(ev.id?' · '+text(ev.id):'')+'），并核验落盘（verified='+text(d.verified)+(mdVer!=null?'，METHODS.md='+text(mdVer):'')+'）。';
+      notifyOk('已记录方法事件 #'+text(ev.seq||'')+'（'+text(ev.kind||'')+(ev.id?' · '+text(ev.id):'')+'），并核验落盘（verified='+text(d.verified)+(mdVer!=null?'，METHODS.md='+text(mdVer):'')+'）。');
       if(fields.kind==='method'||fields.kind==='version'){
         state.methodDraft=Object.assign({},state.methodDraft,{
           id: fields.kind==='version' ? fields.id : '',
@@ -948,7 +1181,7 @@
         state.methodDraft.claimsText='';
       }
       await loadMethods(state.slug);
-    }catch(e){ state.error=e.message; paint(); }
+    }catch(e){ notifyErr(e.message); paint(); }
     finally{ state.busy=false; }
   }
 
@@ -981,13 +1214,13 @@
       if(recordToLab){
         const ev=(res.lab_event&&res.lab_event.event)||{};
         const ver=res.lab_event&&res.lab_event.verified;
-        state.notice='已完成板内质控并记入本课题台账（#'+text(ev.seq||'')+'，verified='+text(ver)+'）。';
+        notifyOk('已完成板内质控并记入本课题台账（#'+text(ev.seq||'')+'，verified='+text(ver)+'）。');
         await load(state.slug, true);
       }else{
-        state.notice='已完成板内质控计算（解析 '+text(res.wells_parsed||0)+' 孔，未记入台账）。';
+        notifyOk('已完成板内质控计算（解析 '+text(res.wells_parsed||0)+' 孔，未记入台账）。');
         paint();
       }
-    }catch(e){ state.error=e.message; paint(); }
+    }catch(e){ notifyErr(e.message); paint(); }
     finally{ state.busy=false; }
   }
 
@@ -1013,6 +1246,7 @@
 
   function paint(){
     const page=q('#labPage'); if(!page) return;
+    const sc=q('#scroll'), keepScroll=(lastPaintedTab===state.tab&&sc)?sc.scrollTop:0;
     const tabs=[['plan','规划与排期'],['results','进展与台账'],['methods','方法与专利'],['plate','板内质控'],['analysis','分析与汇报'],['projects','全部项目']];
     let body;
     if(state.error && !state.data) body=errBox(state.error);
@@ -1030,6 +1264,8 @@
       (state.data&&state.slug?'<div class="lb-tabs">'+tabs.map(t=>'<button class="lb-tab" data-tab="'+t[0]+'" aria-selected="'+(state.tab===t[0])+'">'+t[1]+'</button>').join('')+'</div>':'')+
       '<div class="lb-body">'+body+'</div></div>';
     wire(page);
+    if(lastPaintedTab===state.tab&&sc) sc.scrollTop=keepScroll;
+    lastPaintedTab=state.tab;
   }
 
   function download(name, content, mime){
@@ -1051,6 +1287,20 @@
       state.tab=b.dataset.tab; state.retractSeq=null; paint();
       if(state.tab==='analysis'){ loadReport(); if(!state.methodsData) loadMethods(state.slug); }
       if(state.tab==='methods') loadMethods(state.slug);
+    });
+    page.querySelectorAll('[data-jump-tab]').forEach(b=>b.onclick=()=>{
+      const tgt=b.dataset.jumpTab;
+      if(!tgt||tgt===state.tab) return;
+      showTab(tgt, state.slug);
+    });
+    page.querySelectorAll('[data-lb-toggle-raw]').forEach(b=>b.onclick=()=>{ state.rawMd=!state.rawMd; paint(); });
+    page.querySelectorAll('[data-lb-desk]').forEach(b=>b.onclick=()=>{
+      const kind=b.dataset.lbDesk;
+      let txt='', ttl='实验台账';
+      if(kind==='report' && state.report){ txt=state.report.md||''; ttl=state.slug+' · 组会一页 (LAB.md)'; }
+      else if(kind==='handoff' && state.handoffPack){ txt=state.handoffPack.md||''; ttl=state.handoffPack.title||'生态数据包'; }
+      else if(kind==='methods' && state.methodsData){ txt=state.methodsData.md||''; ttl=state.slug+' · 方法与专利 (METHODS.md)'; }
+      if(txt && typeof openDesk==='function'){ openDesk({title:ttl, meta:state.slug||'', text:txt}); }
     });
     page.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>{ state.formKind=b.dataset.kind; paint(); });
     const methodsList=(state.methodsData&&state.methodsData.methods)||[];
@@ -1227,8 +1477,22 @@
     const plCalc=q('#lbPlateCalc'); if(plCalc) plCalc.onclick=()=>runPlate(false);
     const plRec=q('#lbPlateRecord'); if(plRec) plRec.onclick=()=>runPlate(true);
 
+    const pDemo=q('#lbPlanDemo'); if(pDemo) pDemo.onclick=()=>{
+      state.planTitle='第一阶段关键条件与对照验证计划';
+      state.planDraft='1. 阳性与阴性对照标定（Day 1-2；对照：空白对照 + 野生型阳性对照；n=3；判据：复孔 CV <= 15%）\n2. 关键参数梯度处理与定量检测（Day 3-5；依赖 E01；对照：溶剂对照 + 文献基准组；n=4；指标：growth_rate,biomass；判据：Z\' >= 0.5）';
+      state.error=''; paint();
+    };
     const pp=q('#lbPlanParse'); if(pp) pp.onclick=()=>submitPlan(true);
     const pi=q('#lbPlanImport'); if(pi) pi.onclick=()=>submitPlan(false);
+    const askPa=q('#lbAskPlanAudit'); if(askPa) askPa.onclick=()=>{
+      const pa=(state.data&&state.data.plan_audit)||{};
+      const exps=Object.values((state.data&&state.data.state&&state.data.state.experiments)||{});
+      const txt='请以导师「实验设计与严谨性」视角把关当前课题「'+state.slug+'」的实验计划（当前体检评分 '+(pa.score!=null?pa.score:'—')+'/100）：\n\n'+
+        '已有实验步骤：\n'+exps.map(e=>'- '+e.id+' '+e.title+'｜对照：'+(e.controls||'未写')+'｜n：'+(e.n||'未标')+'｜方法：'+(e.method_id||'未绑定')).join('\n')+
+        '\n\n内核检出缺口：\n'+((pa.issues||[]).map(i=>'- ['+i.severity+'] '+i.what+'（'+i.fix+'）').join('\n')||'无')+'\n\n'+
+        '请指出遗漏的对照、混杂因素、样本量不足之处及修正后的顺序。';
+      switchToTask(txt);
+    };
 
     page.querySelectorAll('[data-prog-open]').forEach(b=>b.onclick=()=>{
       const id=b.dataset.progOpen;
@@ -1276,6 +1540,10 @@
                 started:text(q('#lbExpStart').value).trim(),
                 due:text(q('#lbExpDue').value).trim(),
                 priority:q('#lbExpPrio')?q('#lbExpPrio').value:'normal',
+                controls:text(q('#lbExpCtrl')&&q('#lbExpCtrl').value).trim(),
+                n:text(q('#lbExpN')&&q('#lbExpN').value).trim(),
+                method_id:text(q('#lbExpMethod')&&q('#lbExpMethod').value).trim(),
+                acceptance:text(q('#lbExpAccept')&&q('#lbExpAccept').value).trim(),
                 protocol:text(q('#lbExpProto').value).trim()});
       }else if(k==='progress'){
         record({kind:'progress', id:q('#lbProgId')?q('#lbProgId').value:'',
@@ -1313,6 +1581,39 @@
     };
     const dlMet=q('#lbDlMethodsMd'); if(dlMet) dlMet.onclick=()=>{
       if(state.methodsData&&state.methodsData.md) download('METHODS.md', state.methodsData.md, 'text/markdown;charset=utf-8');
+    };
+    const runHandoff=async(target)=>{
+      if(state.busy||!state.slug) return;
+      state.busy=true; state.error=''; state.notice='';
+      try{
+        const res=await api('/api/topic/ecosystem',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'handoff', slug:state.slug, target:target, advisor:(typeof ADVISOR==='string'?ADVISOR:'')})});
+        if(res.ok===false||res.error) throw new Error(res.error||'数据包编译失败');
+        state.handoffPack=res.pack||res;
+        state.handoffTarget=target;
+        notifyOk('已编好「'+(state.handoffPack.title||target)+'」，可直接预览或带入主对话执行。');
+      }catch(e){ notifyErr(e.message); }
+      finally{ state.busy=false; paint(); }
+    };
+    const syncEv=q('#lbSyncEvidence'); if(syncEv) syncEv.onclick=async()=>{
+      if(live()||state.busy||!state.slug) return;
+      state.busy=true; state.error=''; state.notice='';
+      try{
+        const res=await api('/api/topic/ecosystem',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({action:'sync_evidence', slug:state.slug})});
+        if(res.ok===false||res.error) throw new Error(res.error||'同步 EVIDENCE.md 失败');
+        notifyOk('已将实测定量均值与最新方法参数同步入 EVIDENCE.md（verified='+text(res.verified)+'，总字符 '+text(res.chars||0)+'）。');
+      }catch(e){ notifyErr(e.message); }
+      finally{ state.busy=false; paint(); }
+    };
+    const hMs=q('#lbHandoffMs'); if(hMs) hMs.onclick=()=>runHandoff('manuscript');
+    const hGm=q('#lbHandoffGm'); if(hGm) hGm.onclick=()=>runHandoff('group_meeting');
+    const hDg=q('#lbHandoffDiag'); if(hDg) hDg.onclick=()=>runHandoff('diagram');
+    const hLaunch=q('#lbLaunchHandoff'); if(hLaunch) hLaunch.onclick=()=>{
+      if(state.handoffPack && state.handoffPack.prompt) switchToTask(state.handoffPack.prompt, state.handoffPack.preset||'', '实验台数据包移交');
+    };
+    const hCopy=q('#lbCopyHandoff'); if(hCopy) hCopy.onclick=()=>{
+      if(state.handoffPack && state.handoffPack.md) copyText(state.handoffPack.md, '已复制数据包到剪贴板。');
     };
   }
 

@@ -266,12 +266,26 @@ class LicenseState(NamedTuple):
     days_left: int      # 剩余天数；永久为 -1
     reason: str         # 给人看的一句话
     machine_id: str = ""  # 本机机器码（一码一机），总是给界面看
+    plan_id: str = ""
+    seats: int = 0        # 0=未声明；-1=不限席位；>0=具体席位
+    entitlements: tuple[str, ...] = ()
+    order_id: str = ""
+    starts_at: float = 0.0
+    duration_days: int = 0
+    expiring_soon: bool = False
+    clock_anomaly: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"state": self.state, "ok": self.ok, "customer": self.customer,
                 "plan": self.plan, "expires": self.expires,
                 "days_left": self.days_left, "reason": self.reason,
-                "machine_id": self.machine_id}
+                "machine_id": self.machine_id,
+                "plan_id": self.plan_id, "seats": self.seats,
+                "entitlements": list(self.entitlements),
+                "order_id": self.order_id, "starts_at": self.starts_at,
+                "duration_days": self.duration_days,
+                "expiring_soon": self.expiring_soon,
+                "clock_anomaly": self.clock_anomaly}
 
 
 def _b64e(b: bytes) -> str:
@@ -340,6 +354,7 @@ class License:
             root = cand
         self.root = Path(root)
         self._code_path = self.root / "code.txt"
+        self._backup_path = self.root / "code.txt.prev.bak"
         self._trial_path = self.root / "trial.json"
 
     # ── 读写（都不删文件，改名为 .abandoned）────────────────────
@@ -359,10 +374,97 @@ class License:
     def code(self) -> str:
         return self._read(self._code_path).strip()
 
-    def save_code(self, code: str) -> None:
+    def has_backup(self) -> bool:
+        return bool(self._read(self._backup_path).strip())
+
+    def inspect_code(self, code: str, now: float | None = None) -> dict[str, Any]:
+        """纯只读预检：验签并评估激活码是否可用于当前机器，不改磁盘状态。"""
+        now_t = time.time() if now is None else float(now)
+        try:
+            payload = parse_code(code)
+        except ValueError as e:
+            return {"ok": False, "usable": False, "problem": str(e)}
+        this_mid = machine_id()
+        code_mid = normalize_mid(payload.get("mid") or "")
+        expires = float(payload.get("expires") or 0)
+        customer = str(payload.get("customer") or "")
+        plan = str(payload.get("plan") or "")
+        plan_id = str(payload.get("plan_id") or "")
+        raw_seats = payload.get("seats")
+        seats = -1 if ("seats" in payload and raw_seats is None) else int(raw_seats or 0)
+        entitlements = [str(x) for x in (payload.get("entitlements") or [])]
+        order_id = str(payload.get("order_id") or "")
+        starts_at = float(payload.get("starts_at") or 0)
+        duration_days = int(payload.get("duration_days") or 0)
+
+        problem = ""
+        if not code_mid:
+            problem = "激活码没有绑定机器码，请向发行方索取本机激活码"
+        elif code_mid != this_mid:
+            problem = "激活码绑定的机器码与本机不一致 —— 请把本机机器码发给发行方换码"
+        elif expires and now_t > expires:
+            problem = f"激活码已于 {_ymd(expires)} 到期"
+
+        days_left = -1 if not expires else max(0, int((expires - now_t) // 86400))
+        cur = self.state(now_t)
+        return {
+            "ok": True,
+            "usable": not problem,
+            "problem": problem,
+            "will_replace_active": bool(cur.state == "licensed" and self.code() != (code or "").strip()),
+            "preview": {
+                "customer": customer,
+                "plan": plan,
+                "plan_id": plan_id,
+                "expires": expires,
+                "expires_ymd": "永久" if not expires else _ymd(expires),
+                "days_left": days_left,
+                "machine_id": code_mid,
+                "this_machine_id": this_mid,
+                "mid_match": bool(code_mid and code_mid == this_mid),
+                "seats": seats,
+                "entitlements": entitlements,
+                "order_id": order_id,
+                "starts_at": starts_at,
+                "duration_days": duration_days,
+            },
+        }
+
+    def save_code(self, code: str, *, check_usable: bool = False,
+                  now: float | None = None) -> None:
         """存激活码。**先验再存** —— 存进去一个验不过的东西只会让人困惑。"""
-        parse_code(code)          # 验不过就抛，不落盘
-        self._write(self._code_path, code.strip() + "\n")
+        payload = parse_code(code)  # 验不过就抛，不落盘
+        cleaned = code.strip()
+        if check_usable:
+            now_t = time.time() if now is None else float(now)
+            this_mid = machine_id()
+            code_mid = normalize_mid(payload.get("mid") or "")
+            expires = float(payload.get("expires") or 0)
+            if not code_mid:
+                raise ValueError("激活码没有绑定机器码，拒绝覆盖当前授权")
+            if code_mid != this_mid:
+                raise ValueError("激活码绑定的机器码与本机不一致 —— 请确认机器码后再激活")
+            if expires and now_t > expires:
+                raise ValueError(f"激活码已于 {_ymd(expires)} 到期，不能激活")
+        prev = self.code()
+        if prev and prev != cleaned:
+            try:
+                self._write(self._backup_path, prev + "\n")
+            except OSError:
+                pass
+        self._write(self._code_path, cleaned + "\n")
+
+    def restore_previous(self) -> bool:
+        """回滚到上一次备份的激活码（原子交换，零删除）。"""
+        prev = self._read(self._backup_path).strip()
+        if not prev:
+            return False
+        parse_code(prev)
+        cur = self.code()
+        if cur:
+            self._write(self._backup_path, cur + "\n")
+        self._write(self._code_path, prev + "\n")
+        return True
 
     def clear_code(self) -> None:
         """清掉激活码。按本仓零删除纪律，是改名而不是删。"""
@@ -372,27 +474,47 @@ class License:
 
     # ── 试用期 ───────────────────────────────────────────────
 
-    def first_seen(self) -> float:
-        """首次启动时间。**第一次问就写下来**，之后只读。"""
+    def _read_trial_meta(self, now: float) -> tuple[float, float]:
+        """返回 `(first_seen, last_seen)`，仅在跨过 1 小时窗口时往前更新 `last_seen`。"""
         raw = self._read(self._trial_path)
+        fs, ls = 0.0, 0.0
         if raw.strip():
             try:
                 d = json.loads(raw)
-                ts = float(d.get("first_seen") or 0)
-                if ts > 0:
-                    return ts
+                fs = float(d.get("first_seen") or 0)
+                ls = float(d.get("last_seen") or 0)
             except Exception:                          # noqa: BLE001
+                fs, ls = 0.0, 0.0
+        if fs <= 0:
+            fs = now
+            ls = now
+            try:
+                self._write(self._trial_path,
+                            json.dumps({"first_seen": fs, "last_seen": ls}, ensure_ascii=False))
+            except OSError:
                 pass
-        ts = time.time()
-        try:
-            self._write(self._trial_path,
-                        json.dumps({"first_seen": ts}, ensure_ascii=False))
-        except OSError:
-            # 写不下去（只读盘、权限不足）就**不让它变成硬错误**：
-            # 返回当前时间，这一次仍按"试用第 0 天"走。
-            # 把"记不下"升级成"打不开"是可用性事故。
-            pass
-        return ts
+            return fs, ls
+        if now > ls + 3600 and ls > 0:
+            try:
+                self._write(self._trial_path,
+                            json.dumps({"first_seen": fs, "last_seen": now}, ensure_ascii=False))
+                ls = now
+            except OSError:
+                pass
+        elif ls <= 0 and now >= fs:
+            # 对既有的纯 {"first_seen": ...} 测试/老文件只在首见非未来时补记高水位线
+            try:
+                self._write(self._trial_path,
+                            json.dumps({"first_seen": fs, "last_seen": now}, ensure_ascii=False))
+                ls = now
+            except OSError:
+                pass
+        return fs, ls
+
+    def first_seen(self) -> float:
+        """首次启动时间。**第一次问就写下来**，之后只读。"""
+        fs, _ = self._read_trial_meta(time.time())
+        return fs
 
     # ── 状态 ─────────────────────────────────────────────────
 
@@ -410,6 +532,13 @@ class License:
             expires = float(payload.get("expires") or 0)
             customer = str(payload.get("customer") or "")
             plan = str(payload.get("plan") or "")
+            plan_id = str(payload.get("plan_id") or "")
+            raw_seats = payload.get("seats")
+            seats = -1 if ("seats" in payload and raw_seats is None) else int(raw_seats or 0)
+            entitlements = tuple(str(x) for x in (payload.get("entitlements") or []))
+            order_id = str(payload.get("order_id") or "")
+            starts_at = float(payload.get("starts_at") or 0)
+            duration_days = int(payload.get("duration_days") or 0)
             this_mid = machine_id()
             code_mid = normalize_mid(payload.get("mid") or "")
             # 一码一机：没有 mid 的旧码不再放行（0.1.1 起签的码都带 mid），
@@ -419,53 +548,70 @@ class License:
                     state="expired", ok=False, customer=customer, plan=plan,
                     expires=expires, days_left=0,
                     reason="激活码没有绑定机器码，请向发行方索取本机激活码",
-                    machine_id=this_mid)
+                    machine_id=this_mid, plan_id=plan_id, seats=seats,
+                    entitlements=entitlements, order_id=order_id,
+                    starts_at=starts_at, duration_days=duration_days)
             if code_mid != this_mid:
                 return LicenseState(
                     state="expired", ok=False, customer=customer, plan=plan,
                     expires=expires, days_left=0,
                     reason="激活码绑定的机器码与本机不一致 —— 请把本机机器码发给发行方换码",
-                    machine_id=this_mid)
+                    machine_id=this_mid, plan_id=plan_id, seats=seats,
+                    entitlements=entitlements, order_id=order_id,
+                    starts_at=starts_at, duration_days=duration_days)
             if expires and now > expires:
                 return LicenseState(
                     state="expired", ok=False, customer=customer,
                     plan=plan,
                     expires=expires, days_left=0,
                     reason=f"授权已于 {_ymd(expires)} 到期",
-                    machine_id=this_mid)
+                    machine_id=this_mid, plan_id=plan_id, seats=seats,
+                    entitlements=entitlements, order_id=order_id,
+                    starts_at=starts_at, duration_days=duration_days)
+            days_left = (-1 if not expires
+                         else max(0, int((expires - now) // 86400)))
+            soon = bool(expires and 0 <= days_left <= 7)
             return LicenseState(
                 state="licensed", ok=True,
                 customer=customer, plan=plan,
                 expires=expires,
-                days_left=(-1 if not expires
-                           else max(0, int((expires - now) // 86400))),
+                days_left=days_left,
                 reason=("永久授权" if not expires
                         else f"授权到 {_ymd(expires)}"),
-                machine_id=this_mid)
+                machine_id=this_mid, plan_id=plan_id, seats=seats,
+                entitlements=entitlements, order_id=order_id,
+                starts_at=starts_at, duration_days=duration_days,
+                expiring_soon=soon)
         return self._trial_state(now)
 
     def _trial_state(self, now: float, extra: str = "") -> LicenseState:
-        start = self.first_seen()
-        used = max(0.0, now - start)
+        start, last_seen = self._read_trial_meta(now)
+        clock_anom = bool(last_seen > now + 3600)
+        eff_now = max(now, last_seen) if clock_anom else now
+        used = max(0.0, eff_now - start)
         left = TRIAL_DAYS * 86400 - used
         days = int(left // 86400) if left > 0 else 0
         base = ""
         if extra:
             base = extra + "；"
+        if clock_anom:
+            base += "检测到系统时间曾大幅回拨，试用计时按高水位线计算；"
         this_mid = machine_id()
         if left > 0:
+            d_show = max(1, days)
             return LicenseState(
                 state="trial", ok=True, customer="", plan="",
                 expires=start + TRIAL_DAYS * 86400, days_left=days,
                 # 用"还剩 N 天"而不是 days+1：刚刚开始时 left≈30 天、days=30，
                 # days+1 会打出"还剩 31 天"这种比实际更长的数。
-                reason=f"{base}试用中，还剩 {max(1, days)} 天",
-                machine_id=this_mid)
+                reason=f"{base}试用中，还剩 {d_show} 天",
+                machine_id=this_mid, expiring_soon=(days <= 5),
+                clock_anomaly=clock_anom)
         return LicenseState(
             state="expired", ok=False, customer="", plan="",
             expires=start + TRIAL_DAYS * 86400, days_left=0,
             reason=f"{base}试用期已结束（{TRIAL_DAYS} 天）",
-            machine_id=this_mid)
+            machine_id=this_mid, clock_anomaly=clock_anom)
 
     # ── 拦不拦 ───────────────────────────────────────────────
 

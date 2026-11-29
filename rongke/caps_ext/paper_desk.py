@@ -39,9 +39,9 @@ HTML_NAME = "论文台.html"
 
 #: 生态环节单源：名字 / 该认哪些产物 / 该调哪个工具 / 缺了怎么办。
 CHAIN = (
-    {"stage": "写作", "tool": "write_file / manuscript_fix",
+    {"stage": "写作", "tool": "write_file / paper_studio",
      "files": ("*.md", "稿件台.json"),
-     "action": "先把正文与大纲落盘；体例问题调 manuscript_fix"},
+     "action": "先把正文与大纲落盘；体例问题调 paper_studio(action={'op':'fix_md'})"},
     {"stage": "出图", "tool": "diagram_svg / plot_svg",
      "files": ("*.svg", "*.layout.json", "figure-qa.json"),
      "action": "数据图用 plot_svg，机制图用 diagram_svg；投稿级仍走 plot_data + audit_figure"},

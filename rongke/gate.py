@@ -41,11 +41,13 @@ from .delivery_pipeline import (
     CHARS_TOLERANCE as _CHARS_TOLERANCE,
     DOCID_RE as _SHARED_DOCID_RE,
     FIGURE_AUDIT_TOOLS as _SHARED_FIGURE_AUDIT_TOOLS,
+    PREVIEW_SVG_TOOLS as _SHARED_PREVIEW_SVG_TOOLS,
     find_outline_file,
 )
 from .stages import STAGE_BY_ID, available
 from .tools import ToolCall, ToolRegistry
 from .writing import Report, lint
+from .manuscript import detect_degenerate_refs, detect_suspect_authors
 
 
 def _norm(s: str) -> str:
@@ -62,6 +64,46 @@ def _covers(needle: str, hay: str) -> bool:
     if not a or not b:
         return False
     return a in b or b in a
+
+
+def _bigram_dice(a: str, b: str) -> float:
+    """规范化文本的二字切片 Dice 相似度（用于同义改写验收覆盖）。"""
+    if len(a) < 2 or len(b) < 2:
+        return 0.0
+    ca: dict[str, int] = {}
+    for i in range(len(a) - 1):
+        g = a[i:i + 2]
+        ca[g] = ca.get(g, 0) + 1
+    cb: dict[str, int] = {}
+    for i in range(len(b) - 1):
+        g = b[i:i + 2]
+        cb[g] = cb.get(g, 0) + 1
+    inter = sum(min(n, cb.get(g, 0)) for g, n in ca.items())
+    return (2.0 * inter) / ((len(a) - 1) + (len(b) - 1))
+
+
+_CITE_AUTH_ACC = re.compile(
+    r"(?:参考文献|引文|引用|文献).*(?:真实|可查|核验|核实|无编造|无虚构)"
+)
+
+
+def _acceptance_covered(acc: str, ev, tc, *, allow_echo: bool,
+                        cite_tools: tuple[str, ...]) -> bool:
+    """单条 EvidenceRef 是否覆盖验收标准 acc（支持合理改写与引文核验工具）。"""
+    if not allow_echo and _evidence_is_echo(acc, ev, tc):
+        return False
+    if (_covers(acc, ev.acceptance) or _covers(acc, ev.shows)
+            or _covers(acc, tc.result[:2000])):
+        return True
+    na, nb = _norm(acc), _norm(ev.acceptance)
+    if len(na) >= 6 and len(nb) >= 6 and _bigram_dice(na, nb) >= 0.72:
+        return True
+    if (_CITE_AUTH_ACC.search(acc)
+            and getattr(tc, "name", "") in cite_tools
+            and getattr(tc, "ok", False)
+            and str(getattr(ev, "shows", "") or "").strip()):
+        return True
+    return False
 
 
 def _echo_of(acc: str, text: str) -> bool:
@@ -339,10 +381,10 @@ class CompletionGate:
     CITE_TOOLS = ("verify_citation", "fetch_doi", "build_references")
     # 能算"体检过图面"的工具（第 8 条图面门用，取自 delivery_pipeline 单源）
     FIGURE_TOOLS = tuple(sorted(_SHARED_FIGURE_AUDIT_TOOLS))
-    # 能算「显式走了预览路线」的工具（2026-11-05）。
-    # ★ 它不是合格证：只有台账里**真出现过一次成功的 plot_svg**，
-    #   才允许把第 8 条硬门降成警告。没调工具却自称「我出了预览图」不算。
-    PREVIEW_TOOLS = ("plot_svg",)
+    # 能算「显式走了预览路线」的工具（2026-11-05；单源取自 delivery_pipeline.PREVIEW_SVG_TOOLS）。
+    # ★ 它不是合格证：只有台账里**真出现过一次成功的预览出图（ok=True 且 scope="preview"）**，
+    #   才允许把第 8 条硬门降成警告。没调工具或非出图状态查询不算。
+    PREVIEW_TOOLS = tuple(sorted(_SHARED_PREVIEW_SVG_TOOLS))
     # 能算"体检过演示文稿"的工具（第 9 条 deck 门用）
     DECK_TOOLS = ("audit_deck",)
 
@@ -394,7 +436,7 @@ class CompletionGate:
         for c in self.registry.trace:
             if not c.ok or c.name not in self.LOADER_TOOLS:
                 continue
-            args = c.args or {}
+            args = getattr(c, "args", None) or {}
             nm = args.get("name") or args.get("skill")
             # 有 file（非空白）= 读参考文件，不是读协议 ⇒ 不算装载
             if nm and not str(args.get("file") or "").strip():
@@ -520,7 +562,7 @@ class CompletionGate:
     # ── 内核自己的测量，充当验收证据 ────────────────────────
     def _kernel_verdict(self, acc: str, rep: Report | None) -> tuple[str, str]:
         """这条验收标准，**内核自己**能不能判定？委托给纯只读 `eval_kernel_verdict` 单源。"""
-        return eval_kernel_verdict(acc, rep, caps=self.caps)
+        return eval_kernel_verdict(acc, rep, caps=getattr(self, "caps", None))
 
     # ── 主判定 ──────────────────────────────────────────────
     def check(self, claim: CompletionClaim, contract: TaskContract) -> Verdict:
@@ -582,14 +624,36 @@ class CompletionGate:
         # ── 写作体检：**先算，再判**（顺序很重要）──
         # 必须排在第 4 条「验收覆盖」之前：像「字数约120字」这种标准，
         # 内核能自己数出来，就不该退化成比对模型措辞（见上方 _ACC_CHARS 的注释）。
+        _caps = getattr(self, "caps", None)
         rep: Report | None = None
         draft_err = ""
         if contract.needs_writing:
             draft, draft_err = self._draft_text(claim)
             if not draft_err:
                 rep = lint(draft, target_chars=contract.target_chars,
-                           allow_lists=contract.allow_lists, caps=self.caps)
+                           allow_lists=contract.allow_lists, caps=_caps)
                 self.last_report = rep
+                # 参考文献表退化文本门 —— **终审，不给修订机会、不计入 writing_passes**。
+                # 动因（run 20261128-141702 实测）：模型用 edit_file 反复自我修复
+                # 参考文献表时失控，吐出 [33a]...[33z] 式字母后缀堆叠与
+                # 「退化行/退化_fix」等自我标注词，直接落盘到正文。这类文本
+                # `_count_ref_entries` 照样数得出数字（格式上仍匹配编号前缀），
+                # 会被 7.5 文献量门误判为"够 50 篇"而放行 —— 但它已经不是人类
+                # 语言，不能留给"写作体检打回一次"这种常规路径去磨：常规路径
+                # 允许模型自己再改一轮，而正是"自己再改一轮"造出了这坏文本。
+                _degenerate = detect_degenerate_refs(draft)
+                if _degenerate:
+                    reasons.append(
+                        "参考文献表含退化文本，不可交付（必须整段删除重写，"
+                        "不要再用 edit_file 逐条修补）：\n"
+                        + "\n".join(f"  - {m}" for m in _degenerate)
+                    )
+                _suspect = detect_suspect_authors(draft)
+                if _suspect:
+                    reasons.append(
+                        "参考文献表疑似含批量编造占位作者，不可交付：\n  - "
+                        + _suspect["message"]
+                    )
 
         # 4. 验收覆盖
         uncovered: list[str] = []
@@ -613,12 +677,11 @@ class CompletionGate:
                 # ★ Q1：`evidence_fallback=false` 的预设下，只挡「整条证据
                 #   除了复述标准什么都没有」。绑定字段填标准原文是**正确用法**，
                 #   不能拿它判复述（D 场死门的根因）；实质内容看 shows 与回包。
-                allow_echo = (self.caps.flag("gate", "evidence_fallback", True)
-                              if self.caps is not None else True)
+                allow_echo = (_caps.flag("gate", "evidence_fallback", True)
+                              if _caps is not None else True)
                 hit = state == KERNEL_PASS or any(
-                    (allow_echo or not _evidence_is_echo(acc, ev, tc))
-                    and (_covers(acc, ev.acceptance) or _covers(acc, ev.shows)
-                         or _covers(acc, tc.result[:2000]))
+                    _acceptance_covered(acc, ev, tc, allow_echo=allow_echo,
+                                        cite_tools=self.CITE_TOOLS)
                     for ev, tc in real
                 )
                 if not hit:
@@ -675,15 +738,28 @@ class CompletionGate:
         #    多烧一倍 token 却没有任何信息增益。硬门留给可核对的 acceptance。
         warnings: list[str] = []
         if claim.deliverables and real:
+            arg_vals = " ".join(
+                str((getattr(tc, "args", None) or {}).get(k) or "")
+                for _, tc in real
+                for k in ("path", "file", "out", "output", "script", "draft_path", "pptx")
+            )
             pool = " ".join(
                 f"{ev.shows} {ev.acceptance} {tc.name} {tc.result[:1500]}" for ev, tc in real
-            )
-            missing = [d for d in claim.deliverables if _norm(d) not in _norm(pool)]
+            ) + " " + arg_vals
+            norm_pool = _norm(pool)
+
+            def _deliv_hit(d: str) -> bool:
+                if _norm(d) in norm_pool:
+                    return True
+                fnames = re.findall(r"[A-Za-z0-9_\-\u4e00-\u9fff]+\.[A-Za-z0-9]{1,8}", str(d or ""))
+                return any(_norm(fn) in norm_pool for fn in fnames if fn)
+
+            missing = [d for d in claim.deliverables if not _deliv_hit(d)]
             if missing and len(missing) == len(claim.deliverables):
                 # ★ Q7 告警去重（默认关闭）：这条在 5 次交付里亮了 5 次，
                 #   恒亮 = 没有告警。预设打开时**每场只说一次**，baseline 逐字不变。
-                _dedupe = (self.caps.flag("stage", "dedupe_warnings", False)
-                           if self.caps is not None else False)
+                _dedupe = (_caps.flag("stage", "dedupe_warnings", False)
+                           if _caps is not None else False)
                 show = True
                 if _dedupe:
                     if "no_overlap" in self._warn_seen:
@@ -755,16 +831,16 @@ class CompletionGate:
                 #   措辞也跟着改 —— 原来那句「凭记忆模仿不算数」是**罚**的语气，
                 #   现在它是提醒：还来得及补，补了活更好，不补也能交。
                 # ★ Q7 预设可把这道门改回硬门；baseline 的文案**一字不动**。
-                _hard = (self.caps.flag("stage", "hard", False)
-                         if self.caps is not None else False)
+                _hard = (_caps.flag("stage", "hard", False)
+                         if _caps is not None else False)
                 # ★ 2026-11-04：硬门只约束**预设点名的那几道工序**。
                 #   理由：预设声明的工序在契约计划里逐条念给模型看过（模型知道
                 #   该 load_skill 哪几个），没装就是没做，拦得有理有据；而话术
                 #   关键词顺带带出来的工序模型未必预期得到，一律硬拦就会复现
                 #   D 场那种「稿子写好了却永远交不出去」的死门。
                 #   W36 的软门原义在这条分支里**完整保留**。
-                _declared = set(getattr(self.caps, "preset_stages", []) or []) \
-                    if self.caps is not None else set()
+                _declared = set(getattr(_caps, "preset_stages", []) or []) \
+                    if _caps is not None else set()
                 if _hard:
                     _pairs = list(zip(missing_sids, missing))
                     # ★ 2026-11-04 真 HTTP 抓到的误伤（run 03a69c03c26a）：

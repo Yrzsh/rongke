@@ -445,7 +445,8 @@ _STAGE_LENS = {"ideate": "academic", "design": "method_core",
 
 
 def context_text(slug: str, goal: str = "", root=None,
-                 topic_stage: str = "", max_chars: int = 3200) -> str:
+                 topic_stage: str = "", max_chars: int = 3200,
+                 include_other_redlines: bool = False) -> str:
     """注入首条消息的「你导师的那一层」。
 
     ★ 三条硬纪律，都来自本仓踩过的坑：
@@ -454,7 +455,8 @@ def context_text(slug: str, goal: str = "", root=None,
        「内核已经在用我导师的判准了」。
     ② **只注入命中的那一层**，不把四层全塞进去。理由是同一句老话：
        5826 字的课题上下文遮住了「你好」（2026-11-03）。而且四层全进会让
-       模型分不清这次该按哪一层的标准判断。
+       模型分不清这次该按哪一层的标准判断。（全面评审/预演时可显式开启
+       `include_other_redlines=True`，仅摘录其余层 `source=user/material` 实证红线。）
     ③ **判定要能说出来**。提示段必须写明「这一层是素材还是模板」
        （`source=` 统计），否则模型会把模板内容当成导师原话复述给用户。
     """
@@ -489,7 +491,43 @@ def context_text(slug: str, goal: str = "", root=None,
                 "素材没覆盖到的地方如实说「这一层没材料」，不要编。")
     if adv.sufficiency < 40:
         head.append(f"※ 素材充分度 {adv.sufficiency}/100，偏低 —— 拿不准的地方要标出来。")
-    return "\n".join(head) + "\n\n" + body
+    out = "\n".join(head) + "\n\n" + body
+    if include_other_redlines and len(out) + 120 < max_chars:
+        red_lines: list[str] = []
+        used = 0
+        for ok, _, otitle, _ in LAYERS:
+            if ok == lens:
+                continue
+            raw_o = adv.text(ok).strip()
+            if not raw_o or raw_o == NO_MATERIAL:
+                continue
+            if not re.search(r"source=(user|material|merged)\b", raw_o):
+                continue
+            layer_real_comment = bool(re.search(r"<!--\s*source=(user|material|merged)\b", raw_o)) and ("source=template" not in raw_o)
+            for ln in raw_o.splitlines():
+                ls = ln.strip()
+                if not ls or ls.startswith("#") or ls == NO_MATERIAL:
+                    continue
+                if ls.startswith("<!--") and ls.endswith("-->"):
+                    continue
+                if "source=template" in ls:
+                    continue
+                if not (layer_real_comment or re.search(r"source=(user|material|merged)\b", ls)):
+                    continue
+                item = f"- [{otitle}] {ls[:110]}"
+                if used + len(item) + 1 > 500:
+                    break
+                red_lines.append(item)
+                used += len(item) + 1
+                if len(red_lines) >= 5:
+                    break
+            if len(red_lines) >= 5 or used >= 500:
+                break
+        if red_lines:
+            extra = "\n\n### 同档案其余层实证红线（仅摘录 source=user/material）\n" + "\n".join(red_lines)
+            if len(out) + len(extra) <= max_chars:
+                out += extra
+    return out
 
 
 def ingest_material(paths: list[str], *, max_bytes: int = MAX_MATERIAL_BYTES) -> dict:

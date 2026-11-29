@@ -911,6 +911,23 @@ check("  负控：把那句 emit 抹掉后，源码断言必须打红",
       'emit("memory_save_error"' in _src_mem.replace(
           'emit("memory_save_error"', 'pass  #'), False)
 
+# ── 8. READINESS_MARK 独立折叠与幂等（2026-11-26）──
+_rd_msgs = [
+    {"role": "system", "content": "sys"},
+    {"role": "user", "content": "goal"},
+    {"role": "assistant", "content": "收到，开始检索与撰写。"},
+    {"role": "user", "content": C.READINESS_MARK + " · 读回】\n" + "旧简报详情 " * 120},
+    {"role": "user", "content": C.REMIND_MARK + "】原始目标：" + "R" * 900},
+    {"role": "user", "content": C.READINESS_MARK + " · 读回】\n" + "次新简报详情 " * 120},
+    {"role": "user", "content": C.READINESS_MARK + " · 读回】\n最新简报详情保留"},
+    {"role": "assistant", "content": "tail"},
+]
+_rd1, _rd_st1 = C.apply(_rd_msgs, [], target_chars=200, keep_live=2, keep_live_steps=0, only_levels=(3,))
+_rd2, _rd_st2 = C.apply(_rd1, [], target_chars=200, keep_live=2, keep_live_steps=0, only_levels=(3,))
+check("★ 更早的 READINESS_MARK 被 L3 折叠（≥2 条）", _rd_st1["counts"]["fold"] >= 2, True)
+truthy("最新 READINESS_MARK 完整保留", "最新简报详情保留" in _rd1[6]["content"], _rd1[6]["content"])
+truthy("已折叠消息带 READINESS_MARK·已折叠 标记", "已折叠" in _rd1[3]["content"], _rd1[3]["content"])
+check("★ READINESS_MARK 折叠同样满足 apply(apply(x)) == apply(x)", _rd2, _rd1)
 
 print()
 print("═══ 汇总 ═══")

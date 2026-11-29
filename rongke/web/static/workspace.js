@@ -214,20 +214,33 @@ function ccardMarkup(lang, title, code) {
    既有能力一个不摘：围栏代码走 ccardMarkup（带语言标与复制键），
    粗体 / 行内代码 / 小标题照旧。行内规则在 esc 之后跑，链接的 href
    因此是已转义的串 —— 引号已是 &quot;，属性注入不成立。 */
+function mdRunId() {
+  if (typeof DESK !== "undefined" && DESK && DESK.runId) return DESK.runId;
+  if (typeof CUR !== "undefined" && CUR && CUR.id) return CUR.id;
+  return "";
+}
+function mdImgSrc(src) {
+  const raw = String(src || "").replace(/&amp;/g, "&");
+  if (/^(https?:|data:|blob:|\/)/i.test(raw)) return src;
+  const run = mdRunId();
+  if (!run) return src;
+  const rel = raw.replace(/\\/g, "/").replace(/^\.\//, "");
+  return "/api/artifact?id=" + encodeURIComponent(run) + "&amp;path=" + encodeURIComponent(rel);
+}
 function mdInline(s) {
   let out = s
     /* ★ 图片要先于链接处理，否则 `![](x.png)` 会被下面那条链接规则吃掉。
        实测：这条规则不存在时，稿子里的 `![](img.png)` 会原样显示成一串括号
        —— 用户要的"照片汇报"就变成了占位符。DSH 的 MarkdownText 是真渲图的。 */
     .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,
-      (m, alt, src) => '<img src="' + src + '" alt="' + alt + '" loading="lazy">')
+      (m, alt, src) => '<img src="' + mdImgSrc(src) + '" alt="' + alt + '" loading="lazy">')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     /* 单星号斜体：期刊稿里 *物种名* / *P* < 0.05 / *spnA* 是**排印规矩**，
        不认就是把一串星号留在正文里给读者看。
        ★ 两侧都要贴边才算一对：开括号后紧跟非空格、闭括号前不接空格 ——
          这样作者行「Jie Rang,* Liqiu Xia, and Zirong Zhu*」（通讯作者的星号紧跟在
          逗号后面）不会被误配成一段斜体，算式 "2 * 3 * 4" 也不会。 */
-    .replace(/(^|[\s(（[])\*([^\s*](?:[^*\n]{0,58}[^\s*])?)\*(?=$|[\s.,;:!?)\]】》、。，；：！？\u2018\u2019\u201c\u201d])/g,
+    .replace(/(^|[\s(（[])\*([^\s*](?:[^*\n]{0,58}[^\s*])?)\*(?=$|[\s.,;:!?)\]）】》、。，；：！？\u2018\u2019\u201c\u201d])/g,
       "$1<em>$2</em>")
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
@@ -519,6 +532,7 @@ document.querySelectorAll(".navbtn[data-v]").forEach(b => {
     if (v === "chat") {
       $("#title").textContent = CUR ? CUR.goal : "新任务";
       delete $("#title").dataset.quiet;
+      refreshRkHub();
     }
     else { $("#title").textContent = VIEWS[v][0]; $("#title").dataset.quiet = "1"; }
     if (v === "tools") loadTools();
@@ -830,6 +844,9 @@ const SLASH = [
   ["/新对话", "开一个新会话", () => $("#btnNew").click()],
   ["/帮助", "怎么跟它打交道", () => showHelp()],
   ["/文献库", "手头的 PDF：入库、按段落查", () => goView("kb")],
+  ["/导师", "课题台账、开题大纲与四镜头诊断", () => goView("mentor")],
+  ["/实验台", "实验计划排期、方法专利与板内质控", () => goView("lab")],
+  ["/导师模式", "切换本场会话的导师模式开关", () => toggleMentor()],
   ["/工具", "它手上有哪些工具", () => goView("tools")],
   ["/能力", "哪些本事现在真能用", () => goView("cap")],
   ["/把关", "交付前它自己核什么", () => goView("gate")],
@@ -2068,9 +2085,14 @@ async function previewContract() {
   $("#hint").innerHTML = '<span class="spin"></span>正在整理任务单（还不会执行）…';
   try {
     const d = await api("/api/contract", { method:"POST",
-      headers:{"Content-Type":"application/json"}, body: JSON.stringify({ goal, max_steps: MAXSTEPS, mode: MODE, preset: PRESET }) });
+      headers:{"Content-Type":"application/json"}, body: JSON.stringify({ goal, max_steps: MAXSTEPS, mode: MODE, preset: PRESET, preset_locked: !!PRESET_LOCKED }) });
     DRAFT = d.contract;
     if (!DRAFT) throw new Error("服务端没有返回任务单，请重试或换个说法。");
+    if (!PRESET && !PRESET_LOCKED && d.suggested_preset) {
+      PRESET = d.suggested_preset;
+      PRESET_REASON = d.suggested_preset_reason || "智能匹配";
+      renderPresetBar();
+    }
     renderContractPreview();
     $("#hint").textContent = "";
   } catch (e) {
@@ -2092,7 +2114,8 @@ function renderContractPreview() {
     : '<div class="ro" style="color:var(--fg-cap)">（无）</div>';
   $("#cPreview").innerHTML =
   '<div class="cprev">' +
-    '<div class="ch" id="cPrevTitle" tabindex="-1">开工前，先确认这三件事<span class="pill dim">尚未执行</span></div>' +
+    '<div class="ch" id="cPrevTitle" tabindex="-1">开工前，先确认这三件事<span class="pill dim">尚未执行</span>' +
+    (PRESET ? '<span class="pill">' + esc(PRESET_LABELS[PRESET] || PRESET) + '</span>' : '') + '</div>' +
     '<div class="cb">' +
       '<div class="fld"><label>准备做什么</label><div class="ro">' + esc(c.goal || c.raw_goal) + "</div></div>" +
       '<div class="fld"><label>会交付什么</label>' + li(c.deliverables) + "</div>" +
@@ -2221,6 +2244,7 @@ function setMode(mode, why) {
   if (hint && MODE === "answer") {
     hint.innerHTML = '仅问答：直接回答，不要产物。需要我交东西时切回「任务模式」。';
   }
+  if (typeof window.setPreset === "function" && typeof renderPresetBar === "function") renderPresetBar();
   if (why) note(why, "prog");
 }
 function wireMode() {
@@ -2515,8 +2539,10 @@ function renderMentorFindingsCard(d) {
   card.className = "mr-card";
   card.innerHTML =
     '<div class="mr-head"><b>导师诊断清单（' + findings.length + ' 条）</b>' +
+    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+    '<button type="button" class="mini pri" data-mr-apply-all>一键全部转入卡点与整改待办</button>' +
     '<span class="tag" data-tone="' + (d.verdict === "PASS" ? "ok" : "warning") + '">' +
-    esc(d.verdict || "NOT_READY") + "</span></div>" +
+    esc(d.verdict || "NOT_READY") + "</span></div></div>" +
     findings.map((f, idx) => {
       const badge = f.question ? f.question : (f.severity || "P2");
       const tone = f.question ? "info" : (f.severity === "P0" ? "err" : f.severity === "P1" ? "warning" : "neutral");
@@ -2570,10 +2596,46 @@ function renderMentorFindingsCard(d) {
         }),
       });
       b.textContent = "已记入卡点 ✓"; b.disabled = true;
+      showToast("已记入卡点台账", "ok");
+      if (typeof refreshRkHub === "function") refreshRkHub();
     } catch (e) {
       $("#hint").innerHTML = '<span style="color:var(--err)">记入卡点失败：' + esc(e.message) + "</span>";
     }
   });
+  const applyAllBtn = card.querySelector("[data-mr-apply-all]");
+  if (applyAllBtn) applyAllBtn.onclick = async () => {
+    const slug = (TOPIC && TOPIC.slug) || (d && d.topic) || "";
+    if (!slug) {
+      $("#hint").innerHTML = '<span style="color:var(--warn)">请先在「导师与课题」里选定一个课题，再写入卡点与整改待办。</span>';
+      return;
+    }
+    const payload = findings.map(f => ({
+      tag: f.question ? String(f.question) : String(f.severity || "P1"),
+      severity: String(f.severity || (f.question ? "Q1" : "P1")),
+      lens: String(f.lens || ""),
+      title: String(f.issue || ""),
+      location: String(f.location || ""),
+      evidence: String(f.evidence || ""),
+      fix: String(f.recommended_fix || ""),
+    }));
+    applyAllBtn.disabled = true;
+    try {
+      const res = await api("/api/topic/ecosystem", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "apply_findings", slug, findings: payload }),
+      });
+      if (res.ok === false || res.error) throw new Error(res.error || "写入失败");
+      const bN = (res.blockers_added || []).length, tN = (res.todos_added || []).length;
+      applyAllBtn.textContent = "已落地 " + bN + " 卡点 / " + tN + " 待办 ✓";
+      showToast("已落地导师诊断：" + bN + " 条卡点 / " + tN + " 条整改待办", "ok");
+      if (typeof refreshRkHub === "function") refreshRkHub();
+      if (window.RongkeMentor && typeof window.RongkeMentor.refresh === "function") window.RongkeMentor.refresh();
+      if (window.RongkeLab && typeof window.RongkeLab.refresh === "function") window.RongkeLab.refresh();
+    } catch (e) {
+      applyAllBtn.disabled = false;
+      $("#hint").innerHTML = '<span style="color:var(--err)">落地导师清单失败：' + esc(e.message) + "</span>";
+    }
+  };
   host.appendChild(card);
 }
 
@@ -2645,6 +2707,7 @@ async function send(frozen, steps) {
     // ★ 每次显式带上 preset（空串 = baseline）。前端说了不算 —— 后端必须
     //   真的读、Run 必须真的存、_exec 必须真的传进 kernel.run（见 presets_live_test）。
     body.preset = PRESET;
+    if (PRESET_LOCKED) body.preset_locked = true;
     d = await api("/api/run", { method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(body) });
   } catch (e) {
@@ -3274,6 +3337,102 @@ function renderGoalBar(c) {
   bar.hidden = false;
 }
 
+const PIPE_LABELS = {
+  search: "检索", fulltext: "全文", read: "精读", verify: "核验", outline: "大纲",
+  figure: "图表", draft: "成稿", polish: "润色", review: "审校"
+};
+const GAP_LABELS = {
+  FIGURE_ANCHORS_LOST: "图表锚点丢失", FIGURE_AUDIT: "图表未审查", FIGURE_REGISTRY_GAPS: "图表登记不全",
+  FIGURE_REGISTRY_MISSING: "缺图表登记", FORMAT: "体例问题", LITPOOL_ABSENT: "文献池未建",
+  LITPOOL_GAPS: "文献池有缺口", LITPOOL_OUTLINE_BINDINGS: "大纲未绑文献", REFS_MIN: "文献数不足",
+  VISUAL_APPENDIX: "图表堆在附录", VISUAL_EMPTY: "正文无图表", VISUAL_MISSING_FILE: "图表文件缺失",
+  VISUAL_NO_BODY_REF: "图表未被正文引用", ZERO_CHAPTER: "尚无章节"
+};
+function pipeStageOf(name, args) {
+  const n = String(name || "");
+  let a = "";
+  try { a = typeof args === "string" ? args : JSON.stringify(args || {}); } catch (e) { a = ""; }
+  if (/^(verify_citation|fetch_doi|build_references|kb_bibtex)$/.test(n)) return "verify";
+  if (/^(plot_data|diagram_svg|figure_render|audit_figure|figure_)/.test(n)) return "figure";
+  if (/^(deliver_task|lint|review|manuscript_check)/.test(n)) return "review";
+  if (n === "edit_file") return "polish";
+  if (n === "kb_read" || n === "read_pdf") return "read";
+  if (/^(kb_index|fetch_fulltext|download|kb_fetch)/.test(n)) return "fulltext";
+  if (/search|kb_coverage|litpool/.test(n)) return "search";
+  if (n === "paper_studio") {
+    if (/outline|bind|freeze/.test(a)) return "outline";
+    if (/compile|chapter|draft|write/.test(a)) return "draft";
+    return null;
+  }
+  if (n === "write_file") return /outline|大纲/.test(a) ? "outline" : "draft";
+  return null;
+}
+function pipeInit(c) {
+  const t = TURN; if (!t) return;
+  const stages = (c && c.stages) || [];
+  if (!(c && c.needs_writing) || !stages.length) return;
+  t.pipe = { stages: stages.slice(), done: new Set(), cur: null, gaps: [], metrics: {}, ext: null, refused: 0 };
+  paintPipe();
+}
+function pipeTool(name, args, ok) {
+  const t = TURN; if (!t || !t.pipe) return;
+  const s = pipeStageOf(name, args);
+  if (!s || t.pipe.stages.indexOf(s) < 0) return;
+  const idx = t.pipe.stages.indexOf(s);
+  t.pipe.stages.slice(0, idx).forEach(x => t.pipe.done.add(x));
+  if (ok !== false) t.pipe.done.add(s);
+  t.pipe.cur = s;
+  paintPipe();
+}
+function paintPipe() {
+  const t = TURN; if (!t || !t.pipe) return;
+  const p = t.pipe;
+  let el = t.node.querySelector(".wpipe");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "wpipe";
+    t.node.insertBefore(el, t.proc);
+  }
+  const steps = p.stages.map((s, i) => {
+    const st = p.cur === s ? "cur" : (p.done.has(s) ? "done" : "todo");
+    return '<li class="wp-s" data-st="' + st + '"><span class="wp-n">' + (st === "done" ? "✓" : (i + 1)) +
+      '</span><span class="wp-l">' + esc(PIPE_LABELS[s] || s) + "</span></li>";
+  }).join("");
+  const m = p.metrics || {};
+  const facts = [];
+  facts.push(STEPS + "/" + stepCap() + " 步");
+  if (p.ext) facts.push("已自动续步 " + p.ext.times + "/" + p.ext.max_times + " 次");
+  if (p.refused) facts.push("驳回步数阻塞 " + p.refused + " 次");
+  if (p.end != null) facts.push(p.end ? "已交付" : "未交付");
+  if (m.chars) facts.push("正文 " + m.chars + " 字");
+  if (m.refs_n != null) facts.push("文献 " + m.refs_n + (m.min_refs ? "/" + m.min_refs : "") + " 篇");
+  if (m.score != null) facts.push("体检 " + m.score + " 分");
+  const gaps = (p.gaps || []).map(g =>
+    '<span class="wp-gap" title="' + esc(g) + '">' + esc(GAP_LABELS[g] || g) + "</span>").join("");
+  el.innerHTML = '<div class="wp-top"><span class="wp-cap">写作流水线</span><ol class="wp-track">' + steps + "</ol></div>" +
+    '<div class="wp-foot"><span class="wp-facts">' + esc(facts.join(" · ")) + "</span>" +
+    (gaps ? '<span class="wp-gaps"' + (p.end ? ' data-soft="1"' : "") + '><span class="wp-gl">' +
+            (p.end ? "遗留提示（不阻断）" : "待补") + "</span>" + gaps + "</span>"
+          : (p.metrics && Object.keys(p.metrics).length ? '<span class="wp-ok">就绪检查无缺口</span>' : "")) +
+    "</div>";
+}
+function pipeReadiness(d) {
+  const t = TURN; if (!t || !t.pipe) return;
+  t.pipe.gaps = d.gap_codes || [];
+  t.pipe.metrics = d.metrics || {};
+  if (d.max_steps) { STEP_CAP = d.max_steps; paintSteps(); }
+  paintPipe();
+}
+function pipeEnd(d, turn) {
+  const t = turn || TURN; if (!t || !t.pipe) return;
+  const r = (d && (d.result || d)) || {};
+  t.pipe.cur = null;
+  t.pipe.end = r.success != null ? !!r.success : null;
+  if (t.pipe.end) t.pipe.stages.forEach(s => t.pipe.done.add(s));
+  const keep = TURN; TURN = t;
+  try { paintPipe(); } finally { TURN = keep; }
+}
+
 /* ═════════════ 过程层（默认折叠）═════════════ */
 /* 兼容旧调用：用户块一律走 beginUserTurn（见 resetThread 下方）。
    history = 回放里的"曾经提交过"，比当前轮淡一档。 */
@@ -3295,6 +3454,71 @@ function newRound() {
   return round;
 }
 const cur = () => round || newRound();
+
+let SP_GROUP_SEQ = 0;
+function ensureProcGroup() {
+  const host = cur();
+  let pg = host.lastElementChild;
+  if (!pg || !pg.classList.contains("apg")) {
+    const bid = "apgb-" + (++SP_GROUP_SEQ);
+    const verbose = transcriptView() === "verbose";
+    pg = document.createElement("div");
+    pg.className = "spg apg";
+    pg._toolCounts = new Map();
+    pg._hasThink = false;
+    pg._hasContext = false;
+    pg.innerHTML =
+      '<button type="button" class="spgh" aria-expanded="' + (verbose ? "true" : "false") + '" aria-controls="' + bid + '" data-process-activity="context">' +
+        '<span class="leading" aria-hidden="true">' +
+          '<span class="activityIcon" data-step-process-icon="1">' + spIcon("read") + "</span>" +
+          '<span class="chevron" data-step-process-chevron="1">' +
+            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>' +
+          "</span>" +
+        "</span>" +
+        '<span class="label">已注入上下文</span>' +
+      "</button>" +
+      '<div class="spgb" id="' + bid + '"' + (verbose ? "" : " hidden") + "></div>";
+    pg._head = pg.querySelector(".spgh");
+    pg._actIcon = pg.querySelector(".activityIcon");
+    pg._label = pg.querySelector(".label");
+    pg._body = pg.querySelector(".spgb");
+    host.appendChild(pg);
+  }
+  return pg;
+}
+function refreshProcGroupHead(pg) {
+  if (!pg || !pg._head) return;
+  if (pg._toolCounts.size > 0) {
+    const counts = Array.from(pg._toolCounts, ([kind, count]) => ({ kind, count }))
+      .sort((a, b) => b.count - a.count);
+    const leadKind = counts[0].kind;
+    pg._head.dataset.processActivity = leadKind;
+    pg._actIcon.innerHTML = spIcon(leadKind);
+    pg._label.textContent = stepTitle(counts);
+  } else if (pg._hasThink) {
+    pg._head.dataset.processActivity = "thinking";
+    pg._actIcon.innerHTML = spIcon("thinking");
+    pg._label.textContent = "已思考";
+  } else {
+    pg._head.dataset.processActivity = "read";
+    pg._actIcon.innerHTML = spIcon("read");
+    pg._label.textContent = "已注入上下文";
+  }
+}
+function appendToProcGroup(el, kind, isTool) {
+  const pg = ensureProcGroup();
+  if (isTool) {
+    const k = kind || "tools";
+    pg._toolCounts.set(k, (pg._toolCounts.get(k) || 0) + 1);
+  } else if (kind === "thinking") {
+    pg._hasThink = true;
+  } else {
+    pg._hasContext = true;
+  }
+  pg._body.appendChild(el);
+  refreshProcGroupHead(pg);
+  return pg;
+}
 
 /* 思考链：照 DSH `ReasoningRow` 的行为逐条搬。
    dsh_ref/.../client.js 原实现：
@@ -3361,10 +3585,12 @@ function paintThink(box, text, live, meta) {
   if (open) box.querySelector(".thinkb").innerHTML = md(box._text);
 }
 function addThink(text, live, meta) {
-  /* 思考行进**过程组**。以前它挂在 #sayFlow 里，和正文平铺 ——
-     截图里那一片「思考 · The library is empty…」就是这么来的。 */
+  /* 思考行进**过程组**（与连续工具调用合并为一条 DSH ProcessGroupHeader，不再平铺在对话里）。 */
   const host = cur();
-  let box = host.querySelector(".think:last-of-type");
+  const lastEl = host.lastElementChild;
+  const lastBody = (lastEl && lastEl.classList.contains("apg")) ? lastEl._body : null;
+  let box = (lastBody && lastBody.lastElementChild && lastBody.lastElementChild.classList.contains("think"))
+    ? lastBody.lastElementChild : null;
   if (!box || box.dataset.done === "1") {
     box = document.createElement("div");
     box.className = "think disclosure"; box.dataset.open = "0"; box.dataset.done = "0";
@@ -3373,7 +3599,7 @@ function addThink(text, live, meta) {
         '<span class="leading"><span class="iconIdle">' +
           '<svg viewBox="0 0 16 16" aria-hidden="true" stroke-width="1">' +
             '<path d="M10.2854 5.71481C12.9673 8.39663 14.1182 11.5938 12.8562 12.8559C11.5942 14.1179 8.39706 12.9669 5.71518 10.2851C3.03333 7.60323 1.88236 4.40608 3.14441 3.14403C4.40644 1.882 7.6036 3.03297 10.2854 5.71481Z"/>' +
-            '<path d="M10.2854 10.2851C7.6036 12.9669 4.40644 14.1179 3.14441 12.8559C1.88236 11.5938 3.03333 8.39663 5.71518 5.71481C8.39706 3.03297 11.5942 1.882 12.8562 3.14403C14.1182 4.40608 12.9673 7.60323 10.2854 10.2851Z"/>' +
+            '<path d="M10.2854 10.2852C12.9673 7.6034 14.1182 4.4062 12.8562 3.1441C11.5942 1.8821 8.39706 3.0331 5.71518 5.7149C3.03333 8.3968 1.88236 11.5939 3.14441 12.856C4.40644 14.118 7.6036 12.967 10.2854 10.2852Z"/>' +
             '<path d="M8.86291 8.0002C8.86291 8.47549 8.47762 8.86087 8.00224 8.86087C7.52694 8.86087 7.1416 8.47549 7.1416 8.0002C7.1416 7.52485 7.52694 7.13953 8.00224 7.13953C8.47762 7.13953 8.86291 7.52485 8.86291 8.0002Z" fill="currentColor" stroke="none"/>' +
           '</svg></span><span class="chevronHover">›</span></span>' +
         '<span class="title">推理摘要</span><span class="thinkstate"></span><span class="tsep"></span>' +
@@ -3390,7 +3616,7 @@ function addThink(text, live, meta) {
     h.onkeydown = e => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
     };
-    host.appendChild(box);
+    appendToProcGroup(box, "thinking", false);
   }
   paintThink(box, text, !!live, meta);
   return box;
@@ -3471,12 +3697,15 @@ const TOOLHUMAN = {
   method_record: "记这个方法怎么做的", method_status: "看方法各版本",
   patent_leads: "看有没有能报专利的点",
   lab_record: "记实验台账", lab_report: "出汇报页", lab_method: "出方法卡",
+  lab_plan: "排实验日程", plate_qc: "做板内质控",
+  topic_ecosystem: "诊断课题生态与同步证据",
   /* ★ 2026-10-22 补：这 16 个工具**真实调用过却没有中文名**（机械核对过
      runs 目录下所有 trace.jsonl，见 _x_miss.py）。最严重的两个：
        chat       1145 次 —— 全站最高频，界面上一直显示裸 "chat"
        write_file  206 次 —— 第 6 高频，用户最常见的就是它写出来的稿子
      幻灯片那 9 个是低频（1~13 次），但一旦走到做 PPT 的分支就全现原形。 */
   write_file: "写入文件",
+  edit_file: "局部编辑文件",
   kb_index: "重建知识库索引",
   /* ★ 2026-11-01：这一批 PPT 工具名已全部作废 —— 那套 PPT MCP 换成现在的
      deck_* 七件套（见上面「幻灯片」那组）。留着它们只有一个后果：
@@ -3487,7 +3716,7 @@ const TOOLHUMAN = {
 /* 预设能力注册的工具**只在本次 run 存在**，不进 TOOLHUMAN：ui_check W18 的
    分母是开机常驻注册表 /api/tools，写进主表会被判成「内核没注册的旧名」。
    分开放，既不骗判据，也不让主视图显示裸英文标识符。 */
-const PRESET_TOOLHUMAN = { writing_metrics: "量稿件字数与引注", source_alignment: "核引文出处与原文支撑", journal_open: "开一页岸记", journal_note: "续写实验手记", journal_read: "读回某一渡", journal_done: "规划条目结案", journal_render: "重渲染日记本", manuscript_check: "查稿件体例", manuscript_fix: "规范稿件格式", manuscript_desk: "生成稿件台视图", visual_plan: "看逐章图表覆盖", visual_place: "把图表插进正文", deck_plan: "取幻灯片规格模板", deck_make: "按内容一次成稿", deck_slide: "改单页幻灯片", deck_desk: "生成幻灯片台视图", canvas_act: "操作AI画布图元", canvas_export: "导出AI画布成稿", diagram_svg: "画机制图", typeset: "排论文版式", typeset_export: "导出排版成品", paper_status: "看论文交付态", visual_renumber: "重编图表编号与引用" };
+const PRESET_TOOLHUMAN = { writing_metrics: "量稿件字数与引注", source_alignment: "核引文出处与原文支撑", journal_open: "开一页岸记", journal_note: "续写实验手记", journal_read: "读回某一渡", journal_done: "规划条目结案", journal_render: "重渲染日记本", manuscript_check: "查稿件体例", manuscript_fix: "规范稿件格式", manuscript_desk: "生成稿件台视图", paper_studio: "AI 论文写作台", visual_plan: "看逐章图表覆盖", visual_place: "把图表插进正文", deck_plan: "取幻灯片规格模板", deck_make: "按内容一次成稿", deck_slide: "改单页幻灯片", deck_desk: "生成幻灯片台视图", canvas_act: "操作AI画布图元", canvas_export: "导出AI画布成稿", diagram_svg: "画机制图", typeset: "排论文版式", typeset_export: "导出排版成品", paper_status: "看论文交付态", visual_renumber: "重编图表编号与引用" };
 function humanTool(name) { return TOOLHUMAN[name] || PRESET_TOOLHUMAN[name] || name; }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -3541,28 +3770,44 @@ function stepKind(name) {
   /* —— 以下是荣珂自有工具，按上面注释里的语义归 —— */
   if (name === "read_file" || name === "kb_read" || name === "read_skill" ||
       name === "get_slide_info" || name === "get_presentation_info" ||
-      name === "writing_brief") return "read";
+      name === "writing_brief" || name === "advisor_read" || name === "journal_read") return "read";
   if (name === "kb_search" || name === "kb_list" || name === "kb_rank" ||
       name === "kb_index" || name === "kb_ask" || name === "kb_review" ||
+      name === "kb_coverage" || name === "kb_compare" ||
       name === "search_skills" || name === "literature_search" ||
       name === "fetch_doi" || name === "verify_citation" ||
       name === "audit_figure" || name === "audit_deck" ||
       name === "figure_reuse_check" || name === "originality" ||
-      name === "quality_check" || name === "writing_metrics") return "search";
-  if (name === "write_file" || name === "kb_add" || name === "kb_bibtex" ||
-      name === "topic_write" || name === "mechanical_fix" ||
-      name === "export_docx" || name === "export_document" ||
+      name === "quality_check" || name === "manuscript_check" ||
+      name === "source_alignment" || name === "visual_plan" || name === "plate_qc" ||
+      name === "process_audit" || name === "writing_metrics") return "search";
+  if (name === "edit_file" || name === "mechanical_fix" || name === "manuscript_fix" ||
+      name === "visual_place" || name === "visual_renumber" ||
+      name === "topic_update" || name === "deck_slide") return "edit";
+  if (name === "write_file" || name === "kb_add" || name === "kb_ingest" || name === "kb_bibtex" ||
+      name === "kb_note" || name === "topic_write" ||
+      name === "export_docx" || name === "export_document" || name === "convert_pdf" ||
       name === "import_document" || name === "build_references" ||
       name === "figure_render" || name === "origin_plot_xy" ||
-      name === "origin_plot_spec" || name === "deck_from_template" ||
-      name === "set_slide_notes" || name === "deck_template_plan") return "write";
-  if (name === "web_extract") return "webFetch";
+      name === "origin_plot_spec" || name === "plot_data" || name === "plot_svg" ||
+      name === "diagram_svg" || name === "manuscript_desk" || name === "paper_studio" || name === "typeset" ||
+      name === "typeset_export" || name === "deck_from_template" || name === "compose_deck" ||
+      name === "style_deck" || name === "set_slide_notes" || name === "deck_template_plan" ||
+      name === "deck_make" || name === "deck_desk" || name === "canvas_act" || name === "canvas_export") return "write";
+  if (name === "web_extract" || name === "literature_fetch") return "webFetch";
   if (name === "invoke_agent" || name === "dispatch_task" ||
       name === "list_executors") return "subagents";
-  if (name === "ledger_query" || name === "topic_status" ||
+  if (name === "ledger_query" || name === "topic_status" || name === "topic_use" || name === "topic_link" ||
+      name === "topic_ecosystem" ||
       name === "load_skill" || name === "record_skill_use" ||
       name === "origin_status" || name === "list_slide_templates" ||
-      name === "switch_presentation") return "plan";
+      name === "switch_presentation" || name === "paper_status" ||
+      name === "outline_save" || name === "outline_status" || name === "outline_to_lab" ||
+      name === "advisor_status" || name === "advisor_save" ||
+      name === "method_record" || name === "method_status" || name === "patent_leads" ||
+      name === "lab_record" || name === "lab_report" || name === "lab_method" || name === "lab_plan" ||
+      name === "journal_open" || name === "journal_note" || name === "journal_done" || name === "journal_render" ||
+      name === "deck_plan" || name === "deck_reference" || name === "deliver_task") return "plan";
   return "tools";
 }
 
@@ -3728,7 +3973,8 @@ function toolSummary(t) {
   const a = t.args || {};
   const prefer = ["query","doi","title","path","goal","project","pattern","keyword","name","id"];
   const pick = (k) => {
-    const v = String(a[k]);
+    const raw = a[k];
+    const v = (raw && typeof raw === "object") ? JSON.stringify(raw) : String(raw);
     switch (argKind(k)) {
       case "path":  return baseName(v);
       case "doi":   return "一份文献";
@@ -3785,9 +4031,12 @@ function makeToolRow(name, args, st, sfx) {
 const PENDING = new Map();
 
 function addToolStart(t) {
-  const r = cur();
   const o = makeToolRow(t.name, t.args, "run", "运行中");
-  r.appendChild(o.row); r.appendChild(o.detail);
+  const wrap = document.createElement("div");
+  wrap.className = "spg-tool-item";
+  wrap.appendChild(o.row);
+  wrap.appendChild(o.detail);
+  appendToProcGroup(wrap, stepKind(String(t.name || "")), true);
   PENDING.set(String(t.seq), o);
 }
 /* 工具**结束**。★ 本轮的关键改动：结果不再只显示一串哈希。
@@ -3836,17 +4085,18 @@ function addTool(t) {
     sealTool(o, st, b, sfx);
     return;
   }
-  const r = cur();
   const n = makeToolRow(t.name, t.args, st, sfx);
   sealTool(n, st, b, sfx);
-  r.appendChild(n.row); r.appendChild(n.detail);
+  const wrap = document.createElement("div");
+  wrap.className = "spg-tool-item";
+  wrap.appendChild(n.row);
+  wrap.appendChild(n.detail);
+  appendToProcGroup(wrap, stepKind(String(t.name || "")), true);
 }
 
 function addBody(text) {
   if (!text) return;
-  /* 模型每一步说的话 = 这一轮的过程叙述，收进过程组（DSH 的 Process），
-     不再平铺进主流程。主流程只留「用户气泡 + 结果卡」——
-     否则 13 条英文过程独白会和思考行混成一片日志（用户原话就是"一言难尽"）。 */
+  /* 模型每一步说的话 = 这一轮的过程叙述，留在过程组流中；相邻工具/思考自动合并成 DSH ProcessGroup 行。 */
   const d = document.createElement("div");
   d.className = "say";
   d.innerHTML = md(text);
@@ -3855,7 +4105,6 @@ function addBody(text) {
 }
 
 function addGate(d) {
-  const r = cur();
   const el = document.createElement("div");
   if (d.passed) {
     const ev = (d.evidence || []).map(e =>
@@ -3870,7 +4119,7 @@ function addGate(d) {
       ((d.warnings || []).length ? '<div class="w">软提示：' + esc(d.warnings.join(" / ").slice(0, 260)) + "</div>" : "") +
       (d.writing ? "<pre>" + esc(d.writing) + "</pre>" : "");
   }
-  r.appendChild(el);
+  appendToProcGroup(el, "search", true);
 }
 
 /* ── 写作体检卡 ── */
@@ -4073,7 +4322,7 @@ async function onEvent(ev) {
          否则用户会瞪着一个永远不会出现的任务单。 */
       phase("◌", "正在看这一轮要做什么", "先认出这是对话还是要交稿子"); break;
     case "contract":
-      renderTrajContract(d); renderGoalBar(d); break;
+      renderTrajContract(d); renderGoalBar(d); pipeInit(d); break;
     case "mode":
       /* ★ W36：内核按「这轮是不是写稿」分流时会发这条。
          `chat` = 纯对话（不列任务单），`answer`/`task` = 用户亲手按的模式开关。
@@ -4162,6 +4411,7 @@ async function onEvent(ev) {
       sealThink();
       STEPS = d.n;
       paintSteps();
+      if (TURN && TURN.pipe) paintPipe();
       /* 不再每步 newRound()：那会在过程组里插 65 条分隔线。
          一轮就是一个过程组，步骤叙述按事件顺序接在后面。 */
       addBody(d.content);
@@ -4170,7 +4420,30 @@ async function onEvent(ev) {
       addToolStart(d);
       phase("⛭", "正在" + humanTool(d.name), toolSummary({ args: d.args }));
       break;
-    case "tool":       addTool(d); break;
+    case "tool":       addTool(d); pipeTool(d.name, d.args, d.ok); break;
+    case "readiness":
+    case "readiness_milestone":
+      pipeReadiness(d);
+      if (k === "readiness" && (d.gap_codes || []).length)
+        note("交付前就绪检查：还有 " + d.gap_codes.length + " 处缺口（" +
+             d.gap_codes.map(g => GAP_LABELS[g] || g).join("、") + "），已提示它补齐", "prog",
+             "readiness 第 " + (d.step || "?") + " 步：gap=" + JSON.stringify(d.gap_codes) +
+             " · 剩 " + (d.left != null ? d.left : "?") + " 步");
+      break;
+    case "step_limit_auto_extend":
+      STEP_CAP = d.max_steps || STEP_CAP;
+      paintSteps();
+      if (TURN && TURN.pipe) { TURN.pipe.ext = { times: d.times || 1, max_times: d.max_times || 1 }; paintPipe(); }
+      note("步数用完但稿子还没交，已自动续 " + (d.add || 0) + " 步（第 " + (d.times || 1) + "/" +
+           (d.max_times || 1) + " 次），不用你等", "prog",
+           "自动续步：上限 → " + d.max_steps + " · 第 " + d.step + " 步 · " + (d.reason || ""));
+      break;
+    case "blocker_refused":
+      if (TURN && TURN.pipe) { TURN.pipe.refused++; paintPipe(); }
+      note("它想因为「步数不够」停下，已驳回：系统还能自动续步 " + (d.auto_extend_left || 0) +
+           " 次，让它接着修完交付", "warn",
+           "blocker_refused（第 " + d.step + " 步）：" + (d.reason || ""));
+      break;
     case "mentor_mode":
       /* ★ 开关的位置由**内核的事件**决定，不由前端自己的记忆决定：
          直播时收到一条、回放时从归档的 events 里重放同一条 —— 两处同一个来源。
@@ -4267,21 +4540,12 @@ async function onEvent(ev) {
    第三个参数 tech：原始术语原文，一个字不删，收进可展开的「技术细节」。 */
 function note(t, level, tech) {
   if (!level || level === "info") {
-    const r = cur();
     const el = document.createElement("div");
-    el.style.cssText = "font-size:var(--fs-xxs);color:var(--fg-cap);padding:3px 0 3px 22px";
-    el.textContent = t;
-    r.appendChild(el);
+    el.className = "nfeed";
+    el.innerHTML = '<span class="ic">·</span><div class="nx"><div>' + esc(t) + "</div></div>";
+    appendToProcGroup(el, "context", false);
     return;
   }
-  /* ★ 状态通知（上下文清理 / 卡住 / 出错）归**过程抽屉**，不占主对话流。
-     改前它们 insertBefore 到 #thread 顶部之下，回放一个 48 分钟的任务时
-     实测 9 条大边框卡片（清理×5 + 卡住×4）把主区整个占满，
-     53 条模型发言被挤到一屏之外 —— 用户看到的还是"没有历史记录"。
-     DSH 的做法正是这样（`*_compactionBody`）：过程抽屉里一行 tertiary 小字，
-     缩进 calc(22px + 字号增量)，没有边框、没有底色。
-     标记保留：一眼能看出"这一步出过事"，点开过程才读细节。 */
-  const r = cur();
   const el = document.createElement("div");
   el.className = "nfeed"; el.dataset.lv = level === 'mentor-audit' ? 'prog' : level;
   const ic = document.createElement("span"); ic.className = "ic";
@@ -4290,20 +4554,17 @@ function note(t, level, tech) {
   const tx = document.createElement("div"); tx.textContent = t;
   nx.appendChild(tx);
   if (tech) {
-    const tg = document.createElement("div");
-    tg.className = "ntech"; tg.textContent = "技术细节 ▸";
+    el.dataset.hasTech = "1";
+    el.title = "点击查看技术详情";
     const tb = document.createElement("div");
     tb.className = "ntechb"; tb.hidden = true; tb.textContent = tech;
-    tg.onclick = () => {
-      const open = !tb.hidden;
-      tb.hidden = open;
-      tg.textContent = "技术细节 " + (open ? "▸" : "▾");
+    el.onclick = () => {
+      tb.hidden = !tb.hidden;
     };
-    nx.appendChild(tg); nx.appendChild(tb);
+    nx.appendChild(tb);
   }
   el.appendChild(ic); el.appendChild(nx);
-  // 收进**过程抽屉**的当前 round（与思考/工具同列），不再插到主区
-  r.appendChild(el);
+  appendToProcGroup(el, "context", false);
   if (level === 'mentor-audit') mentorAuditCitations(el, window.MENTOR_AUDIT_CITES || []);
 }
 
@@ -4449,6 +4710,16 @@ async function submitIntervene(action, text, steps) {
 /* ═════════════ ★ 成果卡 ═════════════
    默认层的主角：一句话结论 + 产出物 + 要你定夺什么 + 可核验的证据。
    所有系统内部量（门判定细节、tokens、成本口径、埋点）塞进「技术细节」折叠区。 */
+function fmtDurationZh(ms) {
+  const sec = Math.max(1, Math.round((Number(ms) || 0) / 1000));
+  if (sec < 60) return sec + "秒";
+  const mins = Math.floor(sec / 60);
+  const remS = sec % 60;
+  if (mins < 60) return mins + "分" + remS + "秒";
+  const hrs = Math.floor(mins / 60);
+  const remM = mins % 60;
+  return hrs + "小时" + remM + "分" + remS + "秒";
+}
 function procLabel(res) {
   if (!res) return "已完成";
   if (!res.success) {
@@ -4457,10 +4728,10 @@ function procLabel(res) {
     /* 「未完成」不是「失败」：步数耗尽/原地打转都能从断点接着跑。
        把它写成失败，用户会以为要重来一遍。 */
     if (/未完成|最大步数|步数耗尽|打转|stall/i.test(why)) return "未完成";
-    return "处理失败";
+    return "本轮运行失败";
   }
   const ms = (res.telemetry && res.telemetry.elapsed_ms) || 0;
-  return ms > 0 ? "已完成，用时 " + fmtMs(ms) : "已完成";
+  return ms > 0 ? "已工作 " + fmtDurationZh(ms) : "已完成分析";
 }
 /* `turn` 缺省 = 当前轮（直播）；回放按轮传入，历史轮只写自己的结果卡，
    不碰 RESUMABLE / TRAJ / 收件箱这些"当前会话"的东西。 */
@@ -4468,6 +4739,7 @@ function finish(d, turn) {
   const t = turn || TURN;
   const isCurrent = !t || !!t.current;
   sealThink();
+  try { pipeEnd(d, t); } catch (e) { /* 流水线条坏了不能拖累收尾 */ }
   // 实时跑完的：没成功 ⇒ 对话快照还在（内核只在 success 时删它）⇒ 可以接着跑。
   // 回放的：不在这里覆盖 —— 那次的结果是"当时"的，快照有没有要问磁盘（replay 带回来）。
   if (LIVE && isCurrent) RESUMABLE = !(d.result && d.result.success);
@@ -4480,9 +4752,10 @@ function finish(d, turn) {
   }
   if (d.error) {
     if (t) {
-      t.title.textContent = "执行异常";
+      t.title.textContent = "本轮运行失败";
       t.sub.textContent = "";
       t.head.dataset.st = "err";
+      t.mStep.hidden = true; t.mTime.hidden = true; t.mCtx.hidden = true;
       renderResult({ error: d.error }, t.res);
     }
   } else if (d.result) {
@@ -4492,10 +4765,10 @@ function finish(d, turn) {
       t.sub.textContent = "";            // 收尾时清掉最后一条「正在…」副行
       t.head.dataset.st = d.result.success ? "ok"
         : (lbl === "未完成" ? "warn" : "err");
-      if (d.result.steps) {
-        t.mStep.hidden = false;
-        t.mStep.textContent = d.result.steps + " 步";
-      }
+      // 对齐 DSH TurnProcessNodeView：收尾后头部仅保留「已工作 X分Y秒 ⌄」，步数/耗时收进底部 TurnUsagePanel。
+      t.mStep.hidden = true;
+      t.mTime.hidden = true;
+      t.mCtx.hidden = true;
       renderResult(d.result, t.res);
     }
     if (isCurrent) renderTrajResult(d.result);
@@ -4526,12 +4799,12 @@ function decisions(res, arts) {
         : (res.reason || ""),
       a: acts });
   }
-  if (REJECTS > 0) {
+  if (!res.success && REJECTS > 0) {
     out.push({ ic:"↺", t:"交付被打回过 " + REJECTS + " 次",
       d:"打回意味着它对照验收标准判定证据不足或稿面不合格。若打回理由你觉得不合理，那就是验收标准写得验不了 —— 改标准比让它再跑一遍划算。",
       a:[["看打回理由", "openproc"]] });
   }
-  if (STALLS > 0) {
+  if (!res.success && STALLS > 0) {
     out.push({ ic:"⚠", t:"出现过原地打转", d:"它连续重复了同一个调用。通常是缺一个工具或缺一条约束。",
       a:[["看卡在哪一步", "openproc"]] });
   }
@@ -4580,8 +4853,10 @@ function anchorHtml(anchors) {
      绝对路径 / http(s) / data: 一律原样放行（外链或已可用的地址，不要改写）。 */
 function manuText(t, rid) {
   const run = rid || (DESK && DESK.runId) || (CUR && CUR.id) || "";
-  if (!run) return String(t == null ? "" : t);
-  return String(t).replace(
+  let s = String(t == null ? "" : t)
+    .replace(/<!--\s*rk:[^>]*-->/g, "");
+  if (!run) return s;
+  return s.replace(
     /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,
     (m, alt, src) => {
       if (/^(https?:|data:|\/)/i.test(src)) return m;
@@ -4590,6 +4865,74 @@ function manuText(t, rid) {
       return "![" + alt + "](/api/artifact?id=" + encodeURIComponent(run) +
         "&path=" + encodeURIComponent(rel) + ")";
     });
+}
+function manuCite(html) {
+  /* 正文区也把 [1] / [18,19] / 【18，19】 / 〔18〕 排成上标（跳过参考文献条目行首与链接）。 */
+  return String(html || "").replace(/<p>([\s\S]*?)<\/p>/g, (full, inner) => {
+    const trimmed = inner.trim();
+    if (/^(\[|［|〔|【)\s*\d{1,3}\s*(\]|］|〕|】)/.test(trimmed)) return full;
+    const replaced = inner.split(/(<[^>]*>)/).map((seg, i) => i % 2 ? seg :
+      seg.replace(/(\[|［|〔|【)(\s*\d{1,3}(?:\s*[-–—－,，、～~至]\s*\d{1,3})*\s*)(\]|］|〕|】)(?!\()/g,
+        (m, l, num, r) => '<sup class="dcite">' + l + num.trim() + r + "</sup>")).join("");
+    return "<p>" + replaced + "</p>";
+  });
+}
+function splitResultReplyAndDiag(res, ok) {
+  const rawFinal = String((res && res.final) || "").trim();
+  const rawDraft = String((res && res.draft) || "").trim();
+  if (!res) return { reply: ok ? "已完成" : "未完成", diag: "" };
+  let tail = "";
+  if (!rawDraft) {
+    tail = rawFinal || (ok ? "已完成" : (res.reason || "未完成"));
+  } else {
+    const sepIdx = rawFinal.indexOf("\n\n———\n");
+    if (sepIdx >= 0) {
+      tail = rawFinal.slice(sepIdx + "\n\n———\n".length).trim();
+    } else if (rawFinal && rawFinal.startsWith(rawDraft.slice(0, Math.min(80, rawDraft.length)))) {
+      tail = rawFinal.slice(rawDraft.length).trim();
+    } else if (rawFinal && rawFinal.length < Math.max(800, rawDraft.length * 0.45)) {
+      tail = rawFinal;
+    }
+  }
+  const replyLines = [];
+  const diagLines = [];
+  let inDiag = false;
+  for (const rawLine of tail.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (!inDiag && replyLines.length) replyLines.push("");
+      continue;
+    }
+    const cleaned = line
+      .replace(/^[（(]本轮交付说明[:：]\s*/, "")
+      .replace(/[）)]$/, "");
+    const isDiagLine =
+      /^[（(]?产物落盘[:：]/.test(cleaned) ||
+      /^图表登记[:：]/.test(cleaned) ||
+      /^【文献池】/.test(cleaned) ||
+      /^——\s*交付门/.test(cleaned) ||
+      /^下面是缺口明细/.test(cleaned) ||
+      /^章-文献映射/.test(cleaned) ||
+      /^(CRITERIA_|OUTLINE_|UNSCREENED|REGISTRY_|EVIDENCE_)/.test(cleaned);
+    if (isDiagLine) {
+      inDiag = true;
+      diagLines.push(cleaned);
+    } else if (inDiag && /^[-•\d]/.test(cleaned)) {
+      diagLines.push(cleaned);
+    } else {
+      inDiag = false;
+      replyLines.push(cleaned);
+    }
+  }
+  let reply = replyLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!reply && rawDraft) {
+    const nChars = rawDraft.length.toLocaleString();
+    reply = (ok ? "已完成成稿与交付" : (res.reason || "未完成")) + "，全文共 **" + nChars + "** 字，已整理至工作区并可在右侧「稿件台」排版阅读。";
+  }
+  return { reply, diag: diagLines.join("\n") };
+}
+function extractResultSummary(res, ok) {
+  return splitResultReplyAndDiag(res, ok).reply;
 }
 /* 证据卡：把"门通过了"翻译成"你自己能看的东西"。
    这是本轮的第二个关键改动 —— 内核给了 result_preview 与 anchors，
@@ -4710,6 +5053,25 @@ function setTranscriptView(v) {
   // 展示档位是全局偏好：历史轮与当前轮一起换，不能只改最后一轮。
   document.querySelectorAll(".rescard .res").forEach(r => { r.dataset.view = v; });
 }
+function dshFileSvg(ext) {
+  const e = String(ext || "").toLowerCase();
+  if (["png","jpg","jpeg","gif","webp","svg","tif","tiff"].includes(e)) {
+    return '<svg viewBox="0 0 28 28" fill="none"><rect x="3.5" y="4.5" width="21" height="19" rx="4" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="11" r="2" fill="currentColor"/><path d="M5 19.5l5.5-5 4 3.5 3.5-2.8 5 4.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+  if (["pdf","docx","doc","pptx","ppt","odt","odp"].includes(e)) {
+    return '<svg viewBox="0 0 28 28" fill="none"><path d="M7 4.5h9l5.5 5.5v13.5a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 23.5v-17.5A1.5 1.5 0 0 1 7 4.5z" stroke="currentColor" stroke-width="1.5"/><path d="M16 4.5V10h5.5" stroke="currentColor" stroke-width="1.5"/><path d="M9.5 15h9M9.5 19h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+  }
+  return '<svg viewBox="0 0 28 28" fill="none"><path d="M7 4.5h9l5.5 5.5v13.5a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 23.5v-17.5A1.5 1.5 0 0 1 7 4.5z" stroke="currentColor" stroke-width="1.5"/><path d="M16 4.5V10h5.5" stroke="currentColor" stroke-width="1.5"/><path d="M9.5 14.5h9M9.5 18.5h6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+}
+function isPrimaryDeliverable(f) {
+  const p = String((f && f.path) || "").replace(/\\/g, "/");
+  const e = String((f && f.ext) || "").toLowerCase();
+  if (!p) return false;
+  if (p.startsWith("tool_results/") || p.startsWith("fulltext/") || p.startsWith("logs/") || p.startsWith("data/") || p.startsWith(".")) return false;
+  if (["json","xml","tiff","tif","csv","tsv","py","r","log","yaml","yml"].includes(e)) return false;
+  if (p.includes(".collision-audit.")) return false;
+  return true;
+}
 function renderResult(res, host) {
   host = host || TURN && TURN.res || $("#resultCard");
   if (!host) return;
@@ -4717,10 +5079,11 @@ function renderResult(res, host) {
   if (res.error) {
     host.innerHTML =
       '<div class="res bad">' +
-      '<div class="sec"><div class="sum">这次没能跑完</div></div>' +
-      '<div class="sec"><h4>发生了什么</h4><pre>' + esc(String(res.error).slice(0, 2000)) + "</pre>" +
-      '<div class="da"><button class="mini pri" data-act="editgoal">修改需求</button>' +
-      '<button class="mini" data-act="openproc">查看执行记录</button></div></div></div>';
+      '<div class="dsh-err"><span class="dsh-err-dot" aria-hidden="true"></span>' +
+        '<div><div class="dsh-err-t">本轮运行失败</div>' +
+        '<div class="dsh-err-m">' + esc(String(res.error).slice(0, 1200)) + "</div></div></div>" +
+      '<div class="dsh-actions"><button class="dsh-pill-btn" data-act="editgoal">修改需求</button>' +
+      '<button class="dsh-pill-btn" data-act="openproc">查看过程记录</button></div></div>';
     wireActs(host, res);
     return;
   }
@@ -4732,89 +5095,88 @@ function renderResult(res, host) {
      优先用归档里记下的墙钟（telemetry.elapsed_ms 是"当时值"）。 */
   const wallMs = (res.telemetry && res.telemetry.elapsed_ms)
     ? res.telemetry.elapsed_ms : (T0 ? Date.now() - T0 : 0);
-  const lint = res.lint, m = (lint && lint.metrics) || {};
-  const headline = ok
-    ? (res.final ? res.final : "做完了")
-    : (res.reason || "没做完");
+  const lint = res.lint;
+  const { reply, diag } = splitResultReplyAndDiag(res, ok);
   const wsId = res.run_id || (CUR && CUR.id) || "";
+  if (res.draft && isCurrent) LAST_RESULT = res;
 
-  /* ★ 这里原来还有一条「已完成，用时 …」的横条（.rh）。
-     它和过程组的组头说的是同一件事 —— 两套过程容器。DSH 只有组头那一行，
-     所以横条整条删掉；步骤数/工具数/稿面分仍留在 data-* 属性里可查。 */
+  const totalTok = (u.input_tokens || 0) + (u.output_tokens || 0);
+  const tokLabel = totalTok ? ("用量 " + fmtK(totalTok) + " tok") : ("详情" + (steps ? (" · " + steps + " 步") : ""));
+  const usageLabel = [
+    tokLabel,
+    wallMs ? fmtDurationZh(wallMs) : "",
+    lint && lint.score != null ? ("体检 " + lint.score + "/100") : "",
+  ].filter(Boolean).join(" · ");
+
+  // ── DSH AssistantMarkdown（零外框、零绿色已完成徽章、正文直接落在画布上）──
   let h = '<div class="res ' + (ok ? "ok" : "bad") + '" data-tech="0"' +
     ' data-view="' + esc(transcriptView()) + '"' +
     ' data-turn-process-steps="' + steps + '"' +
     ' data-lint-score="' + (lint && lint.score != null ? lint.score : "") + '"' +
-    ' data-turn-process-tools="' + ((res.trace || []).length) + '">' +
-    '<div class="sec"><div class="sum">' + esc(headline) + "</div></div>";
+    ' data-turn-process-tools="' + ((res.trace || []).length) + '">';
 
-  // 交付正文 —— **不折叠**（DSH 的正文永不折叠，折叠的是过程）
-  if (res.draft) {
-    /* 只认"出过正文的那一次"。失败的任务**不覆盖**它 ——
-       否则一次跑挂就把你正在读的稿子换成一页空，等于把书从手里抽走。
-       回放的历史轮不写 LAST_RESULT：稿件台里的"当前稿"永远是最后一轮。 */
-    if (isCurrent) LAST_RESULT = res;
-    h += '<div class="sec">' +
-      '<div class="manu" data-r="manu">' + md(manuText(res.draft, res.run_id)) + "</div>" +
-      '<div class="da"><button class="mini" data-r="deskRead" title="把正文摊到右边整面墙上看：带目录、查找、字号">读全稿 ▤</button>' +
-        '<button class="mini" data-r="editDraft" title="打开稿件台并直接微调正文">微调正文</button>' +
-        '<button class="mini" data-r="normDraft" title="一键确定性修体例（引言去零号、文献表去内部标注等）">修体例</button>' +
-        '<button class="mini" data-r="aiPolish" title="仅微调部分内容，不动全文结构">AI 微调</button>' +
-        '<button class="mini" data-r="mentorCritique" title="请导师视角逐条检查这份报告/初稿">导师诊断</button>' +
-        '<button class="mini" data-r="cpDraft">复制正文</button>' +
-        '<button class="mini" data-act="dlmd">下载为 .md</button></div>' +
-      lintCard(lint, false) + "</div>";
-  } else if (lint) {
-    h += '<div class="sec">' + lintCard(lint, false) + "</div>";
+  if (reply) {
+    h += '<div class="dsh-reply manu">' + manuCite(md(manuText(reply, res.run_id))) + "</div>";
   }
 
-  // 产出物（异步填）
-  h += '<div class="sec"><h4>产出物<span class="n" data-r="artNote"></span></h4>' +
-       '<div data-r="artifactBody"><div class="none">正在列工作区…</div></div></div>';
+  // ── DSH 产物 fileCard 槽位（loadArtifacts 填充：主交付物 240×64 卡片，中间缓存折叠）──
+  h += '<div class="dsh-arts" data-r="artifactSec" hidden><div data-r="artifactBody"></div></div>';
 
-  // 要你定夺（先按已知信息渲染；产出物到位后再刷一次）
-  h += '<div class="sec" data-r="decideSec"><h4>下一步你可以</h4>' +
-       '<div data-r="decideBody"></div>' +
-       '<div class="da" data-r="decideActs"></div></div>';
+  // ── 需用户决定的续跑/边界提示（无待定事时自动隐藏）──
+  h += '<div class="dsh-decide" data-r="decideSec" hidden><div data-r="decideBody"></div><div class="da" data-r="decideActs"></div></div>';
 
-  // 可核验的证据
-  h += '<div class="sec"><h4>证据' +
-       '<span class="n">这次调用了哪些工具</span></h4>' +
-       '<div data-r="verifBody">' + evidenceCards(res, wsId) + "</div></div>";
-
-  // 技术细节（内部量都收在这里）
-  h += '<button class="techbtn" data-r="techBtn"><span class="chev">▶</span>技术细节（门判定 · 用量 · 成本口径 · 工作区）</button>' +
-    '<div class="tech sec">' +
-    '<div class="kv"><b>结论</b><span>' + esc(res.reason || "") + "</span></div>" +
-    '<div class="kv"><b>用量</b><span>输入 ' + (u.input_tokens || 0).toLocaleString() +
-      " · 输出 " + (u.output_tokens || 0) + " · 思考 " + (u.reasoning_tokens || 0) +
-      " · 缓存读 " + (u.cache_read || 0) +
-      (res.cache_ratio ? "（命中 " + Math.round(res.cache_ratio * 100) + "%）" : "") + "</span></div>" +
-    '<div class="kv"><b>成本</b><span>' + esc(costText(res)) +
-      (costText(res) === "UNKNOWN" ? ' <span class="hint">价格表未填（python -m rongke --pricing）</span>' : "") +
-      "</span></div>" +
-    (res.telemetry ? '<div class="kv"><b>耗时</b><span>模型 ' + fmtMs(res.telemetry.llm_ms_total || 0) +
-      "（" + (res.telemetry.llm_calls || 0) + " 次）· 工具 " + fmtMs(res.telemetry.tool_ms_total || 0) +
-      "（" + (res.telemetry.tool_spans || 0) + " 次）· 墙钟 " + fmtMs(res.telemetry.elapsed_ms || 0) + "</span></div>" : "") +
-    '<div class="kv"><b>工作区</b><span class="m" style="font-family:var(--mono);font-size:var(--fs-xxs)">' +
-      esc(res.workspace || "") + "</span></div>" +
-    (res.verdict ? '<div class="kv"><b>门判定</b><span>通过 · 证据 ' +
-      ((res.verdict.evidence || []).length) + " 条</span></div>" : "") +
-    "</div></div>";
+  // ── DSH TurnTailNodeView + MessageIconActions + TurnUsagePanel ──
+  const evCount = (res.trace || []).length;
+  h += '<div class="dsh-tail">' +
+    '<div class="dsh-actions" role="toolbar" aria-label="操作">' +
+      '<button type="button" class="dsh-icon-btn" data-r="cpDraft" title="复制" aria-label="复制">' +
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5H3A1.5 1.5 0 0 1 1.5 9V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></svg>' +
+      "</button>" +
+      (res.draft ? (
+        '<button type="button" class="dsh-pill-btn pri" data-r="deskRead" title="在右侧稿件台排版阅读（带目录与三线表）">' +
+          '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M9.5 2.5v11"/></svg>' +
+          '<span>在稿件台阅读</span></button>' +
+        '<button type="button" class="dsh-icon-btn" data-act="dlmd" title="下载 .md" aria-label="下载 .md">' +
+          '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M2.5 13h11"/></svg>' +
+        "</button>" +
+        '<button type="button" class="dsh-pill-btn" data-r="normDraft" title="修体例（去内部标记、规范引注与参考文献）">修体例</button>' +
+        '<button type="button" class="dsh-pill-btn" data-r="aiPolish" title="仅微调部分段落，不动全文结构">微调</button>' +
+        '<button type="button" class="dsh-pill-btn" data-r="mentorCritique" title="以导师视角逐条检查这份初稿">导师诊断</button>'
+      ) : "") +
+      '<button type="button" class="dsh-usage-btn" data-r="techBtn" aria-expanded="false" title="查看本轮用量、稿面体检与过程证据链">' +
+        '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.24 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.24 2 5 2s5-.9 5-2"/></svg>' +
+        '<span>' + esc(usageLabel) + "</span>" +
+      "</button>" +
+    "</div>" +
+    '<div class="dsh-stat-panel tech">' +
+      '<div class="dsh-stat-head"><span>本轮明细与核验</span><span class="m">' + (steps ? (steps + " 步 · " + evCount + " 次调用") : "") + "</span></div>" +
+      '<dl class="dsh-stat-dl">' +
+        '<dt>用量</dt><dd>输入 ' + (u.input_tokens || 0).toLocaleString() + " · 输出 " + (u.output_tokens || 0).toLocaleString() +
+          (u.reasoning_tokens ? ("（推理 " + u.reasoning_tokens.toLocaleString() + "）") : "") +
+          (res.cache_ratio ? (" · 缓存命中 " + Math.round(res.cache_ratio * 100) + "%") : "") + "</dd>" +
+        '<dt>成本</dt><dd>' + esc(costText(res)) + "</dd>" +
+        (res.telemetry ? ('<dt>耗时</dt><dd>模型 ' + fmtMs(res.telemetry.llm_ms_total || 0) +
+          "（" + (res.telemetry.llm_calls || 0) + " 次）· 工具 " + fmtMs(res.telemetry.tool_ms_total || 0) +
+          "（" + (res.telemetry.tool_spans || 0) + " 次）· 墙钟 " + fmtMs(res.telemetry.elapsed_ms || 0) + "</dd>") : "") +
+        (res.workspace ? ('<dt>工作区</dt><dd class="m" style="font-family:var(--mono);font-size:11px;word-break:break-all">' + esc(res.workspace) + "</dd>") : "") +
+        (res.verdict ? ('<dt>门判定</dt><dd>通过 · 证据 ' + ((res.verdict.evidence || []).length) + " 条</dd>") : "") +
+      "</dl>" +
+      ((res.reason || diag) ? ('<div class="dsh-stat-diag"><div class="dsh-stat-sub">结论与交付回执</div><pre>' + esc([res.reason, diag].filter(Boolean).join("\n\n")) + "</pre></div>") : "") +
+      (lint ? ('<div class="dsh-stat-lint">' + lintCard(lint, false) + "</div>") : "") +
+      '<details class="ev-fold"><summary class="ev-fold-sum"><span>过程证据链</span><span class="n">' +
+        (evCount ? (evCount + " 次工具调用 · 点击核对") : "无外部调用") +
+      '</span></summary><div class="ev-fold-body" data-r="verifBody">' + evidenceCards(res, wsId) + "</div></details>" +
+    "</div>" +
+  "</div></div>";
 
   host.innerHTML = h;
 
   // ── 交互接线（全部按 host 作用域，历史轮与当前轮不会互相点错）──
   wireLint(host);
   const cp = host.querySelector('[data-r="cpDraft"]');
-  if (cp) cp.onclick = () => copyText(res.draft || "");
+  if (cp) cp.onclick = () => copyText(res.draft || res.final || "");
   const rd = host.querySelector('[data-r="deskRead"]');
   if (rd) rd.onclick = () => openDesk(Object.assign(deskPayload(res), { restore: true }));
-  const edBtn = host.querySelector('[data-r="editDraft"]');
-  if (edBtn) edBtn.onclick = () => {
-    openDesk(Object.assign(deskPayload(res), { restore: true }));
-    if (typeof deskSetEditMode === "function") deskSetEditMode(true);
-  };
   const normBtn = host.querySelector('[data-r="normDraft"]');
   if (normBtn) normBtn.onclick = async () => {
     if (!wsId) return;
@@ -4851,7 +5213,9 @@ function renderResult(res, host) {
   const tb = host.querySelector('[data-r="techBtn"]');
   if (tb) tb.onclick = () => {
     const r = host.querySelector(".res");
-    r.dataset.tech = r.dataset.tech === "1" ? "0" : "1";
+    const open = r.dataset.tech !== "1";
+    r.dataset.tech = open ? "1" : "0";
+    tb.setAttribute("aria-expanded", open ? "true" : "false");
   };
   wireActs(host, res);
   if (wsId) loadArtifacts(wsId, res, host);
@@ -4940,58 +5304,96 @@ function joinAbs(root, rel) {
   return a ? a + "\\" + b : b;
 }
 
+function artUrl(id, path, dl) {
+  return "/api/artifact?" + "id=" + encodeURIComponent(id) + "&path=" + encodeURIComponent(path) + (dl ? "&dl=1" : "");
+}
 async function loadArtifacts(id, res, host) {
   host = host || TURN && TURN.res;
   if (!host) return;
-  const body = host.querySelector('[data-r="artifactBody"]'),
-        note = host.querySelector('[data-r="artNote"]');
+  const sec = host.querySelector('[data-r="artifactSec"]');
+  const body = host.querySelector('[data-r="artifactBody"]');
   if (!body) return;
   let d;
   try { d = await api("/api/artifacts?id=" + encodeURIComponent(id)); }
-  catch (e) { body.innerHTML = '<div class="none">列产出物失败：' + esc(e.message) + "</div>"; return; }
+  catch (e) { if (sec) sec.hidden = false; body.innerHTML = '<div class="none">列产出物失败：' + esc(e.message) + "</div>"; return; }
   const files = d.files || [];
-  if (note) note.textContent = d.exists
-    ? (files.length ? files.length + " 个 · 共 " + fmtSize(d.total_bytes) : "")
-    : "工作区目录不存在";
   if (!files.length) {
-    /* ★ 同样：工作区是空的、或目录早没了 —— 这一段是"没有东西"，
-       折到「技术细节」里说（那里本来就报工作区路径），别在正文下面单开一块。
-       注意**只有"没有文件"这一支**收起；真有文件时下面照常列。
-       还在列的过程中（"正在列工作区…"）也不收 —— 那是"还没好"，不是"没有"。 */
-    const sec = body.closest(".sec");
     if (sec) sec.hidden = true;
     body.innerHTML = "";
     paintDecide(host, res, d);
     return;
   }
-  const secBack = body.closest(".sec");
-  if (secBack) secBack.hidden = false;
+  if (sec) sec.hidden = false;
   const TEXTLIKE = ["md","markdown","txt","json","csv","tsv","py","r","tex","bib","yaml","yml","log","html","svg"];
-  /* 能"看原页"的：PDF 直接渲染，Office 经 PDF 中转。
-     它们的**正确读法是看原页**，不是抽文本 —— 一份 PPT 抽成文本就不再是那份 PPT 了。 */
   const ORIGLIKE = ["pdf","pptx","ppt","odp","docx","doc","odt"];
-  body.innerHTML = '<div class="files">' + files.map((f, i) => {
-    const canPrev = TEXTLIKE.indexOf(f.ext) >= 0;
-    const canOrig = ORIGLIKE.indexOf(f.ext) >= 0;
-    const img = ["png","jpg","jpeg","gif","webp","svg"].indexOf(f.ext) >= 0;
-    return '<div class="file"><span class="fi">' + fileGlyph(f.ext) + "</span>" +
-      '<span class="fn" title="' + esc(f.path) + '">' + esc(f.path) + "</span>" +
-      '<span class="fs">' + fmtSize(f.size) + "</span>" +
-      '<span class="fa">' +
-        (canOrig ? '<button class="mini" data-orig="' + i +
-          '" title="在右边看原件本身：论文/PPT 的原样，版式一字不改">看原页 ▤</button>' : "") +
-        (canPrev ? '<button class="mini" data-desk="' + i +
-          '" title="摊到右边整面墙上看：不截断，带目录、查找、字号">读全稿 ▤</button>' : "") +
-        (canPrev ? '<button class="mini" data-prev="' + i + '">预览</button>' : "") +
-        (img ? '<button class="mini" data-img="' + i + '">看图</button>' : "") +
-        '<a class="mini" style="text-decoration:none" href="/api/artifact?id=' +
-          encodeURIComponent(id) + "&path=" + encodeURIComponent(f.path) + '&dl=1">下载</a>' +
-      "</span></div>" +
-      '<div data-prevhost="' + i + '"></div>';
-  }).join("") + "</div>";
-  /* 看原页：把工作区里那份文件的**绝对路径**交给右栏去渲染。
-     服务端只认绝对路径 + exists()，不会因为"列表里有它"就放行。
-     路径由服务端给的 workspace 拼（那是绝对路径），不自己猜盘上结构。 */
+  const score = f => {
+    const p = String(f.path || "").toLowerCase();
+    const e = String(f.ext || "").toLowerCase();
+    if (p.includes("综述") || p.includes("draft") || p.includes("manuscript")) return 0;
+    if (e === "html") return 1;
+    if (ORIGLIKE.indexOf(e) >= 0) return 2;
+    if (e === "md" || e === "docx") return 3;
+    if (e === "png" || e === "svg") return 4;
+    return 5;
+  };
+  const ranked = files.map((f, i) => ({ f, i })).sort((a, b) => score(a.f) - score(b.f));
+  const primary = ranked.filter(({ f }) => isPrimaryDeliverable(f));
+  const rest = ranked.filter(({ f }) => !isPrimaryDeliverable(f));
+  const cardHtml = ({ f, i }) => {
+    const ext = String(f.ext || "").toLowerCase();
+    const canPrev = TEXTLIKE.indexOf(ext) >= 0;
+    const canOrig = ORIGLIKE.indexOf(ext) >= 0;
+    const isHtml = ext === "html";
+    const img = ["png","jpg","jpeg","gif","webp","svg"].indexOf(ext) >= 0;
+    const actAttr = isHtml ? ('data-wb="' + i + '"')
+      : canOrig ? ('data-orig="' + i + '"')
+      : (img && ext !== "svg") ? ('data-img="' + i + '"')
+      : canPrev ? ('data-desk="' + i + '"')
+      : "";
+    const meta = [ext ? ext.toUpperCase().slice(0, 8) : "", fmtSize(f.size)].filter(Boolean).join(" · ");
+    return '<div class="dsh-fc-wrap">' +
+      '<div class="dsh-filecard" role="button" tabindex="0" ' + actAttr + ' title="' + esc(f.path) + '">' +
+        '<span class="dsh-fc-ic" aria-hidden="true">' + dshFileSvg(ext) + "</span>" +
+        '<span class="dsh-fc-content">' +
+          '<span class="dsh-fc-name">' + esc(f.name || baseName(f.path)) + "</span>" +
+          '<span class="dsh-fc-meta">' + esc(meta) + "</span>" +
+        "</span>" +
+        '<a class="dsh-fc-dl" href="' + artUrl(id, f.path, true) + '" title="下载" onclick="event.stopPropagation()">' +
+          '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M2.5 13h11"/></svg>' +
+        "</a>" +
+      "</div>" +
+      '<div data-prevhost="' + i + '"></div>' +
+    "</div>";
+  };
+  const showCards = primary.length ? primary : ranked.slice(0, 4);
+  const foldList = primary.length ? rest : ranked.slice(4);
+  let out = '<div class="dsh-file-row">' + showCards.map(cardHtml).join("") + "</div>";
+  if (foldList.length) {
+    out += '<details class="dsh-more-files"><summary><span>其余 ' + foldList.length + ' 个中间产物与缓存文件</span>' +
+      '<span class="n">共 ' + fmtSize(d.total_bytes) + "</span></summary>" +
+      '<div class="dsh-more-list">' + foldList.map(({ f, i }) => {
+        const ext = String(f.ext || "").toLowerCase();
+        const canPrev = TEXTLIKE.indexOf(ext) >= 0;
+        const canOrig = ORIGLIKE.indexOf(ext) >= 0;
+        return '<div class="dsh-more-row">' +
+          '<span class="dsh-more-name" title="' + esc(f.path) + '">' + esc(f.path) + "</span>" +
+          '<span class="dsh-more-meta">' + esc(fmtSize(f.size)) + "</span>" +
+          '<span class="dsh-more-acts">' +
+            (canOrig ? '<button class="mini" data-orig="' + i + '">看原页</button>' : "") +
+            (canPrev ? '<button class="mini" data-desk="' + i + '">打开</button>' : "") +
+            '<a class="mini" style="text-decoration:none" href="' + artUrl(id, f.path, true) + '">下载</a>' +
+          "</span></div>";
+      }).join("") + "</div></details>";
+  }
+  body.innerHTML = out;
+  body.querySelectorAll("[data-wb]").forEach(b => {
+    b.onclick = () => {
+      const f = files[parseInt(b.dataset.wb, 10)];
+      if (typeof openDeskWorkbench === "function") {
+        openDeskWorkbench(id, f.path, typeof deskWbLabel === "function" ? deskWbLabel(f.path) : f.name);
+      }
+    };
+  });
   body.querySelectorAll("[data-orig]").forEach(b => {
     b.onclick = () => {
       const f = files[parseInt(b.dataset.orig, 10)];
@@ -4999,33 +5401,16 @@ async function loadArtifacts(id, res, host) {
       openOrig({ file: abs, title: f.path });
     };
   });
-  /* 读全稿：内联「预览」在 2 万字符处截断（长稿只能下载了再看），
-     而稿件台带目录/查找/字号，且**不截断** —— 长稿的读法就该是它。 */
   body.querySelectorAll("[data-desk]").forEach(b => {
     b.onclick = () => deskReadFile(id, files[parseInt(b.dataset.desk, 10)]);
-  });
-  body.querySelectorAll("[data-prev]").forEach(b => {
-    b.onclick = async () => {
-      const f = files[parseInt(b.dataset.prev, 10)];
-      const host = body.querySelector('[data-prevhost="' + b.dataset.prev + '"]');
-      if (host.innerHTML) { host.innerHTML = ""; return; }
-      host.innerHTML = '<div class="none">读取中…</div>';
-      try {
-        const r = await fetch("/api/artifact?id=" + encodeURIComponent(id) +
-                              "&path=" + encodeURIComponent(f.path));
-        const t = await r.text();
-        const cut = t.length > 20000;
-        host.innerHTML = '<div class="fileprev">' + esc(t.slice(0, 20000)) +
-          (cut ? "\n\n……（预览截断，共 " + t.length + " 字符；完整内容请下载）" : "") + "</div>";
-      } catch (e) { host.innerHTML = '<div class="none">读取失败：' + esc(e.message) + "</div>"; }
-    };
   });
   body.querySelectorAll("[data-img]").forEach(b => {
     b.onclick = () => {
       const f = files[parseInt(b.dataset.img, 10)];
-      const host = body.querySelector('[data-prevhost="' + b.dataset.img + '"]');
-      if (host.innerHTML) { host.innerHTML = ""; return; }
-      host.innerHTML = '<div class="fileprev"><img style="max-width:100%" src="/api/artifact?id=' +
+      const ph = body.querySelector('[data-prevhost="' + b.dataset.img + '"]');
+      if (!ph) return;
+      if (ph.innerHTML) { ph.innerHTML = ""; return; }
+      ph.innerHTML = '<div class="fileprev"><img style="max-width:100%" src="/api/artifact?id=' +
         encodeURIComponent(id) + "&path=" + encodeURIComponent(f.path) + '" alt=""></div>';
     };
   });
@@ -5052,17 +5437,23 @@ function downloadText(text, name) {
      两份时长迟早会漂（B10 的注释就点了这件事）。
    ★ 为什么只接这一件、不接 #hint：#hint 是常驻状态行（跑任务全程都要看得见
      「荣珂在工作…」），把它换成会自动淡出的浮层是**改行为**，不是换皮。 */
-function showToast(text) {
+function showToast(text, tone) {
   document.querySelectorAll(".toast").forEach(n => n.remove());   // 连点两次不叠成一块
+  const icon = tone === "err"
+    ? '<span class="ticon danger" aria-hidden="true">✕</span>'
+    : tone === "warn"
+    ? '<span class="ticon" aria-hidden="true">!</span>'
+    : '<span class="ticon success" aria-hidden="true">✓</span>';
   document.body.insertAdjacentHTML("beforeend",
     '<div class="toast" role="status">' +
-      '<span class="ticon success" aria-hidden="true">✓</span>' +
+      icon +
       '<span class="ttext">' + esc(text) + "</span></div>");
   const n = $(".toast");
   const hold = parseFloat(getComputedStyle(n).getPropertyValue("--toast-hold")) || 3000;
   setTimeout(() => { n.remove(); }, hold + 1000);   // +1000 = CSS 里那段淡出
   return n;
 }
+window.rkToast = showToast;
 function copyText(t) {
   const done = () => showToast("已复制");
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -5535,17 +5926,23 @@ async function loadDeliv() {
       (fs.length ? "" : " · 没有产出物") + "</span></h3>" +
       '<div class="procb"><div class="kv"><b>目标全文</b><span>' +
       goal + "</span></div></div>" +
-      (fs.length ? '<div class="inner"><div class="files">' + fs.map((f, j) =>
-        '<div class="file"><span class="fi">' + fileGlyph(f.kind) + "</span>" +
-        '<span class="fn" title="' + esc(f.rel) + '">' + esc(f.rel) + "</span>" +
-        '<span class="fs">' + fmtSize(f.bytes || 0) + "</span>" +
-        '<span class="fa">' +
-        (DELIV_READ.indexOf(String(f.kind || "").toLowerCase()) >= 0
-          ? '<button class="mini" data-desk="' + i + "-" + j +
-            '" title="摊到右边整面墙上看：不截断">读全稿 ▤</button>' : "") +
-        '<a class="mini" style="text-decoration:none" href="' + esc(f.url || "") +
-        '&amp;dl=1" title="走的就是那一条围栏通路">下载</a>' +
-        "</span></div>").join("") + "</div></div>" : "") +
+      (fs.length ? '<div class="inner"><div class="files">' + fs.map((f, j) => {
+        const extL = String(f.kind || "").toLowerCase();
+        const isH = extL === "html";
+        return '<div class="file"><span class="fi">' + fileGlyph(f.kind) + "</span>" +
+          '<span class="fn" title="' + esc(f.rel) + '">' + esc(f.rel) + "</span>" +
+          '<span class="fs">' + fmtSize(f.bytes || 0) + "</span>" +
+          '<span class="fa">' +
+          (isH
+            ? '<button class="mini pri" data-dwb="' + i + "-" + j +
+              '" title="在右侧并行工作台里直接交互预览">开工作台 ◫</button>'
+            : (DELIV_READ.indexOf(extL) >= 0
+                ? '<button class="mini" data-desk="' + i + "-" + j +
+                  '" title="摊到右边整面墙上看：不截断">读全稿 ▤</button>' : "")) +
+          '<a class="mini" style="text-decoration:none" href="' + esc(f.url || "") +
+          '&amp;dl=1" title="走的就是那一条围栏通路">下载</a>' +
+          "</span></div>";
+      }).join("") + "</div></div>" : "") +
       "</div>";
   }).join("") +
     // 「展开全部」只在这一页真的有被收起来的东西时才出现 —— 少于 10 条时不该有按钮。
@@ -5557,6 +5954,16 @@ async function loadDeliv() {
           ? '<div class="morebar"><button class="mini" id="delivLess">只看最近 ' +
             DELIV_HEAD + ' 条</button></div>' : ""));
   const host = $("#delivBody");
+  host.querySelectorAll("[data-dwb]").forEach(b => {
+    b.onclick = () => {
+      const i = parseInt(b.dataset.dwb.split("-")[0], 10);
+      const j = parseInt(b.dataset.dwb.split("-")[1], 10);
+      const f = (d.items[i].files || [])[j] || {};
+      if (typeof openDeskWorkbench === "function") {
+        openDeskWorkbench(d.items[i].rid, f.rel, typeof deskWbLabel === "function" ? deskWbLabel(f.rel) : f.rel);
+      }
+    };
+  });
   host.querySelectorAll("[data-desk]").forEach(b => {
     b.onclick = () => {
       const i = parseInt(b.dataset.desk.split("-")[0], 10);
@@ -6085,13 +6492,19 @@ function renderSet(d) {
     '<div class="card"><h3>模型与服务端<span class="hint">' +
       (envSet ? setPill("ok", "密钥可用") : setPill("err", "还没有密钥")) +
       " " + setPill("dim", esc(p.model || "-")) + "</span></h3><div class='inner'>" +
+      '<div class="ctl" style="display:flex;gap:8px;align-items:center;margin:0 0 12px;flex-wrap:wrap">' +
+      '<button type="button" class="mini" id="btnFillVertex">一键填入 Google Cloud Vertex AI</button>' +
+      '<span class="note">支持 Vertex AI Express Mode / 项目端点与 <code class="mono">AIza...</code> API Key（自动走 Gemini 原生协议 + <code class="mono">x-goog-api-key</code>）。</span>' +
+      '</div>' +
       row("setModel", "模型名",
           '<input class="mono" id="setModel" type="text" list="modelList" value="' +
           esc(p.model == null ? "" : p.model) + '">' +
           '<datalist id="modelList"><option value="' + esc(d.model_default || "") + '"></option>' +
+          '<option value="gemini-4-hydrogen"></option><option value="gemini-4-carbon"></option>' +
+          '<option value="gemini-2.5-pro"></option><option value="gemini-2.5-flash"></option>' +
           (p.model ? '<option value="' + esc(p.model) + '"></option>' : "") + "</datalist>",
-          "服务端是第三方转售，模型名<b>没法枚举</b> —— 下拉里那两个只是" +
-          "「内置默认」与「当前值」，<b>不是能力清单，也不是列全了</b>。" +
+          "服务端是第三方转售或云厂商端点，模型名<b>没法枚举</b> —— 下拉里只是" +
+          "常用参考与当前值，<b>不是能力清单，也不是列全了</b>。" +
           "要填别的名字请照服务端的写法手填。<br>" +
           "（想参考真实模型名：命令行跑 <code>python -m rongke --pricing</code> " +
           "会打一份骨架。这个接口<b>不在这里同步调它</b> —— 它可能要联网、可能很慢。）",
@@ -6099,7 +6512,9 @@ function renderSet(d) {
       row("setBaseUrl", "服务端点 base_url",
           '<input class="mono" id="setBaseUrl" type="text" value="' +
           esc(p.base_url == null ? "" : p.base_url) + '">',
-          "必须以 http:// 或 https:// 开头；填到 <code>/v1</code> 即可（误粘贴末尾的 <code>/chat/completions</code> 会自动去掉）。",
+          "必须以 http:// 或 https:// 开头；OpenAI 兼容接口填到 <code>/v1</code> 即可；" +
+          "Google Cloud Vertex AI 填 <code>https://aiplatform.googleapis.com/v1/publishers/google</code>" +
+          "（或区域端点），Gemini API 填 <code>https://generativelanguage.googleapis.com/v1beta</code>，荣珂会自动切换 Gemini 原生协议。",
           warn("provider.base_url")) +
       row("setEffort", "推理档位 reasoning_effort",
           segCtl((d.reasoning_choices || []).map(x => [x, x]),
@@ -6195,6 +6610,35 @@ function renderSet(d) {
   $("#btnSetReload").onclick = () => { SETRES = null; loadSet(); };
   const btnReset = $("#btnSetReset");
   if (btnReset) btnReset.onclick = resetSet;
+  const btnFillVertex = $("#btnFillVertex");
+  if (btnFillVertex) btnFillVertex.onclick = () => {
+    const m = $("#setModel"), u = $("#setBaseUrl"), ev = $("#setEnv");
+    const se = $("#setSendEffort"), st = $("#setStream");
+    if (m && (!m.value.trim() || !m.value.trim().toLowerCase().includes("gemini"))) m.value = "gemini-2.5-flash";
+    if (u) u.value = "https://aiplatform.googleapis.com/v1/publishers/google";
+    if (ev) ev.value = "GOOGLE_CLOUD_API_KEY";
+    if (se && se.value !== "1") {
+      se.value = "1";
+      se.dispatchEvent(new Event("input", { bubbles: true }));
+      se.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (st && st.value !== "0") {
+      st.value = "0";
+      st.dispatchEvent(new Event("input", { bubbles: true }));
+      st.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    $("#setBody").querySelectorAll(".switch").forEach(sw => {
+      const sel = sw.parentElement && sw.parentElement.querySelector("select");
+      if (!sel) return;
+      const on = sel.value === sw.dataset.swOn;
+      sw.setAttribute("aria-checked", on ? "true" : "false");
+      const txt = sw.nextElementSibling;
+      if (txt) txt.textContent = sel.options[sel.selectedIndex].textContent;
+    });
+    setRes("#setResBox", true,
+      "已填入 Google Cloud Vertex AI 参数（还未写入磁盘）。\n" +
+      "请在「接口密钥」粘贴你的 AIza... API Key 后点「存到本机并验证」（会自动一并保存上述服务端配置）。");
+  };
   const btnProfSave = $("#btnProfSave");
   if (btnProfSave) btnProfSave.onclick = saveApiProfileUI;
   $("#setBody").querySelectorAll("[data-prof-apply]").forEach(b => {
@@ -6504,11 +6948,29 @@ function renderLic(d) {
   if (st === "licensed") {
     if (d.customer) out.push('<div class="setuprow"><span class="setupttl">客户：<b>'
       + esc(d.customer) + "</b></span></div>");
-    if (d.plan) out.push('<div class="setuprow"><span class="setupttl">套餐：'
-      + esc(d.plan) + "</span></div>");
+    if (d.plan) out.push('<div class="setuprow"><span class="setupttl">套餐：<b>'
+      + esc(d.plan) + "</b>"
+      + (d.plan_id ? " <code>" + esc(d.plan_id) + "</code>" : "")
+      + (d.seats === -1 ? " · 不限席位" : (d.seats > 0 ? " · " + d.seats + " 席位" : ""))
+      + "</span></div>");
+    if (d.order_id || d.duration_days) {
+      out.push('<div class="setuprow"><span class="setupttl">'
+        + (d.order_id ? "订单：<code>" + esc(d.order_id) + "</code>" : "")
+        + (d.duration_days ? (d.order_id ? " · " : "") + "周期 " + d.duration_days + " 天" : "")
+        + "</span></div>");
+    }
+    if (Array.isArray(d.entitlements) && d.entitlements.length) {
+      out.push('<div style="display:flex;flex-wrap:wrap;gap:5px;margin:6px 0">'
+        + d.entitlements.map(x => '<span class="tag" data-tone="info">' + esc(x) + "</span>").join("")
+        + "</div>");
+    }
+    if (d.expiring_soon) {
+      out.push('<div class="kbwarn"><b>授权即将在 ' + d.days_left + ' 天内到期</b><br>'
+        + '到期后只拦发起新任务。可点击下方复制续期信息发给发行方无缝接续。</div>');
+    }
     out.push('<div class="setuphint">'
       + (d.expires ? "到期后可凭新激活码续期。" : "这是<b>永久授权</b>。")
-      + "</div>");
+      + ' <button class="mini" onclick="copyRenewInfo()">复制续期信息</button></div>');
   } else if (st === "expired") {
     out.push('<div class="kbwarn"><b>试用期结束了</b><br>'
       + "现在<b>只是不能发起新任务</b>。历史、产出、文献库都照常能看 —— "
@@ -6519,9 +6981,12 @@ function renderLic(d) {
     out.push('<div class="setuphint">试用期共 30 天，从<b>第一次运行</b>那天算起。'
       + "到期后只拦发起新任务，历史照常能看。</div>");
   }
+  if (d.clock_anomaly) {
+    out.push('<div class="setuphint" style="color:var(--warn-fg)">提示：检测到系统时间曾大幅回拨，试用计时已按高水位线计算。</div>');
+  }
   out.push("</div>");
 
-  // ── 激活 / 注销 ──
+  // ── 激活 / 预检 / 注销 ──
   out.push('<div class="card"><h3>粘贴激活码</h3><div class="inner">');
   out.push('<div class="setuphint" style="margin-bottom:8px">'
     + "激活码是一整行，形如 <code>RK1.xxxx.yyyyyy</code>。"
@@ -6532,8 +6997,11 @@ function renderLic(d) {
     + 'background:var(--bg);color:var(--fg);resize:vertical" '
     + 'placeholder="把激活码粘到这里"></textarea>');
   out.push('<div id="licMsg" class="setuphint"></div>');
-  out.push('<div style="display:flex;gap:8px;margin-top:9px">'
+  out.push('<div id="licPreview" class="setuphint" hidden></div>');
+  out.push('<div style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap">'
     + '<button class="pri" id="licGo" onclick="activateLic()">激活</button>'
+    + '<button class="btn sm" onclick="previewLic()" title="不覆盖当前授权，先看这份激活码的档位与机器是否匹配">预检激活码</button>'
+    + (d.has_backup ? '<button class="btn sm" onclick="restoreLic()">恢复上一张</button>' : "")
     + (st === "licensed"
       ? '<button class="btn sm" onclick="deactivateLic()">注销激活码</button>' : "")
     + "</div>");
@@ -6627,15 +7095,86 @@ async function deactivateLic() {
   }
 }
 
+async function copyRenewInfo() {
+  const d = LICD || {};
+  const lines = [
+    "机器码: " + (d.machine_id || ""),
+    d.customer ? ("客户: " + d.customer) : "",
+    d.plan ? ("当前套餐: " + d.plan + (d.plan_id ? " (" + d.plan_id + ")" : "")) : "",
+    d.order_id ? ("原订单号: " + d.order_id) : "",
+    d.expires ? ("当前到期: " + new Date(d.expires * 1000).toISOString().slice(0, 10)) : "",
+  ].filter(Boolean).join("\n");
+  try { await navigator.clipboard.writeText(lines); } catch (e) {}
+  const msg = $("#licMsg");
+  if (msg) msg.innerHTML = '<span style="color:var(--ok)">✔ 续期信息已复制到剪贴板，发给发行方即可无缝续期</span>';
+}
+
+async function previewLic() {
+  const ta = $("#licCode"), box = $("#licPreview"), msg = $("#licMsg");
+  const code = (ta && ta.value || "").trim();
+  if (!code) { if (msg) msg.innerHTML = '<span style="color:var(--err)">先粘贴激活码再预检。</span>'; return; }
+  let j;
+  try {
+    j = await api("/api/license", { method: "POST", headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ code: code, action: "preview" }) });
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--err)">' + esc((e && e.message) || "预检失败") + "</span>";
+    return;
+  }
+  if (!box) return;
+  box.hidden = false;
+  if (!j.ok) {
+    box.innerHTML = '<span style="color:var(--err)">✘ 不可用：' + esc(j.problem || "验签失败") + "</span>";
+    return;
+  }
+  const pv = j.preview || {};
+  box.innerHTML = '<div style="padding:8px 10px;border-radius:var(--r-sm);background:var(--bg);box-shadow:var(--elevation-stroke)">'
+    + '<b>' + (j.usable ? '<span style="color:var(--ok)">✔ 验签通过，本机可用</span>'
+                         : '<span style="color:var(--err)">✘ 暂不可用：' + esc(j.problem) + "</span>") + "</b>"
+    + (j.will_replace_active ? ' <span style="color:var(--warn-fg)">（激活后将替换当前生效授权，原授权会自动备份）</span>' : "")
+    + "<br>客户：" + esc(pv.customer || "—")
+    + " · 套餐：" + esc(pv.plan || pv.plan_id || "—")
+    + " · 期限：" + esc(pv.expires_ymd || "—")
+    + (pv.days_left >= 0 ? "（剩 " + pv.days_left + " 天）" : "")
+    + (pv.seats === -1 ? " · 不限席位" : (pv.seats > 0 ? " · " + pv.seats + " 席位" : ""))
+    + "</div>";
+}
+
+async function restoreLic() {
+  const msg = $("#licMsg");
+  let j;
+  try {
+    j = await api("/api/license", { method: "POST", headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ action: "restore" }) });
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--err)">' + esc((e && e.message) || "恢复失败") + "</span>";
+    return;
+  }
+  if (j && j.ok && j.license) {
+    LICD = j.license; renderLic(j.license); badgeLic(j.license);
+    if ($("#licMsg")) $("#licMsg").innerHTML = '<span style="color:var(--ok)">✔ 已恢复上一张激活码</span>';
+  }
+}
+
 function badgeLic(d) {
   const b = $("#licBadge");
   if (!b) return;
   if (!d) { b.hidden = true; return; }
   const st = String(d.state || "");
-  if (st === "licensed") { b.hidden = true; return; }
+  if (st === "licensed") {
+    if (d.expiring_soon) {
+      b.hidden = false;
+      b.textContent = "剩 " + d.days_left + " 天";
+      b.setAttribute("data-tone", "warning");
+      b.title = (d.reason || "") + "，记得提前续期";
+      return;
+    }
+    b.hidden = true;
+    return;
+  }
   b.hidden = false;
   b.textContent = st === "expired" ? "到期" : (st === "trial" ? (d.days_left + " 天") : "!");
-  b.setAttribute("data-tone", st === "expired" ? "err" : "neutral");
+  b.setAttribute("data-tone", st === "expired" ? "err" : (d.expiring_soon ? "warning" : "neutral"));
   b.title = d.reason || "";
 }
 
@@ -7202,7 +7741,7 @@ function autoGrow() {
   if (t.scrollHeight > t.clientHeight + 1) t.scrollTop = t.scrollHeight;
   syncComposerSpace();
 }
-$("#goal").addEventListener("input", () => { autoGrow(); paintSlashMenu(); });
+$("#goal").addEventListener("input", () => { autoGrow(); paintSlashMenu(); if (typeof renderPresetBar === "function") renderPresetBar(); });
 $("#goal").addEventListener("keydown", e => {
   // 斜杠菜单开着时，方向键/回车先归菜单 —— 一次按键只干一件事。
   if (SLASH_OPEN) {
@@ -7250,6 +7789,9 @@ $("#btnNew").onclick = () => {
      不显式置关的话，上一场开着的状态会**串进**这一场 —— 那就是悄悄改变行为。 */
   setMentor(false);
   PRESET = "";             // 新对话 = 预设回到 baseline，别把上一场的尺子带过来
+  PRESET_LOCKED = false;
+  PRESET_REASON = "";
+  if (typeof window.setPreset === "function" && typeof renderPresetBar === "function") renderPresetBar();
   paintTraj(); paintSessions(); goView("chat");
 };
 /* ═════════════ 场景表单（点胶囊 → 填槽位 → 后台拼装目标）═════════════
@@ -7278,7 +7820,12 @@ const PILL_PRESETS = {
   "先答后问": "ext-answer-first",
   "实验手记": "journal",
 };
+var _PRESET_READY;
 let PRESET = "";            // 会话级：追问继续沿用，#btnNew 才复位
+let PRESET_LOCKED = false;  // 用户手动点 ✕ 退回默认时置 true，防止本轮自由输入再次覆盖
+let PRESET_REASON = "";     // 当前预设的来源说明
+let _presetBarEl = null;    // 动态预设状态条（不依赖 index.html 新增 DOM）
+_PRESET_READY = true;
 /* 内核回的是预设 id（英文），主视图一律说中文。判定仍只认 id，这张表只管显示。 */
 const PRESET_LABELS = {
   "baseline": "默认要求", "strict-v2": "严格核验", "paper-writing": "论文写作",
@@ -7288,6 +7835,111 @@ const PRESET_LABELS = {
   "lean-context": "精简上下文 · 按任务装配",
   "journal": "岸记 · 实验手记",
 };
+function inferClientPreset(text) {
+  const s = String(text || "").trim();
+  if (!s || MODE === "answer") return null;
+  const low = s.toLowerCase();
+  if (/lab_plan|lab_record|method_record|outline_save|接收以下实验计划|存入当前课题的实验台账|制定结构化开题大纲|作为我的导师指导推进|以导师视角审查|以导师视角诊断|准备开题答辩|导师预演视角指出/.test(s)
+      && !/(compose_deck|\.pptx|\bppt\b|幻灯片)/.test(low)) {
+    return null;
+  }
+  const neg = (kw) => {
+    const i = low.indexOf(kw);
+    if (i < 0) return true;
+    const pre = low.slice(Math.max(0, i - 8), i);
+    return /(不|无需|无须|不必|不用|禁止|严禁|勿|没有要求|不做)/.test(pre);
+  };
+  if (/(compose_deck|\.pptx|汇报\s*ppt|组会\s*ppt|做\s*ppt|生成\s*ppt|\bppt\b|幻灯片|演示文稿)/i.test(s) && !neg("ppt") && !neg("幻灯片")) {
+    return { id: "deck", reason: "智能匹配：检测到幻灯片/PPT 制作需求" };
+  }
+  if (/(统计审查|伪重复|多重比较|不确定度)/.test(s) && !/(综述|论文|初稿|引言|讨论)/.test(s)) {
+    return { id: "stats-review", reason: "智能匹配：检测到统计审查需求" };
+  }
+  if (/(diagram_svg|机制图|技术路线图|机制流程图|出版级配图|科研配图|画一张图)/.test(s) && !neg("配图") && !neg("机制图")
+      && !/(综述|论文|初稿|撰写|起草|润色)/.test(s)) {
+    return { id: "figure", reason: "智能匹配：检测到科研配图/机制图需求" };
+  }
+  if (/(综述|论文|初稿|正文|引言|讨论|方法节|结果节|摘要|稿件|起草|撰写|润色|改写|manuscript)/i.test(s)
+      && !/(开题报告|标书|申请书|研究计划|专利|交底书)/.test(s)) {
+    return { id: "paper-writing", reason: "智能匹配：检测到论文写作或润色需求" };
+  }
+  if (/(核验|参考文献|引用是否|撤稿|\bdoi\b|精读)/i.test(s) && !neg("核验")) {
+    return { id: "lit-verify", reason: "智能匹配：检测到文献核验或精读需求" };
+  }
+  if (/(检索文献|查文献|找文献|文献调研|搜集文献)/.test(s) && !neg("检索")) {
+    return { id: "lit-search", reason: "智能匹配：检测到文献检索需求" };
+  }
+  return null;
+}
+function renderPresetBar() {
+  if (!_PRESET_READY) return;
+  const pillBar = $("#pillForm");
+  const comp = pillBar && pillBar.parentElement;
+  if (!comp) return;
+  if (!_presetBarEl) {
+    _presetBarEl = document.createElement("div");
+    _presetBarEl.className = "rk-preset-bar";
+    _presetBarEl.hidden = true;
+    pillBar.insertAdjacentElement("afterend", _presetBarEl);
+  }
+  if (PF_STATE) {
+    _presetBarEl.hidden = true;
+    _presetBarEl.innerHTML = "";
+    return;
+  }
+  let showId = PRESET;
+  let autoHint = false;
+  let reason = PRESET_REASON;
+  if (!showId && !PRESET_LOCKED) {
+    const goalEl = $("#goal");
+    const inf = inferClientPreset(goalEl ? goalEl.value : "");
+    if (inf) {
+      showId = inf.id;
+      reason = inf.reason;
+      autoHint = true;
+    }
+  }
+  if (!showId) {
+    _presetBarEl.hidden = true;
+    _presetBarEl.removeAttribute("data-active-preset");
+    _presetBarEl.innerHTML = "";
+    if (typeof syncComposerSpace === "function") syncComposerSpace();
+    return;
+  }
+  const label = PRESET_LABELS[showId] || showId;
+  _presetBarEl.setAttribute("data-active-preset", showId);
+  _presetBarEl.innerHTML = "";
+  const tag = document.createElement("span");
+  tag.className = "rk-preset-tag" + (autoHint ? " is-auto" : "");
+  tag.textContent = (autoHint ? "智能匹配：" : "当前规格：") + label;
+  const desc = document.createElement("span");
+  desc.className = "rk-preset-why";
+  desc.textContent = reason || (autoHint ? "将自动挂载对应工具与核验能力" : "已锁定本轮预设规格");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "rk-preset-reset";
+  btn.textContent = "✕ 改回默认";
+  btn.title = "取消该预设，按默认基线运行本轮";
+  btn.onclick = () => {
+    PRESET = "";
+    PRESET_LOCKED = true;
+    PRESET_REASON = "";
+    renderPresetBar();
+  };
+  _presetBarEl.appendChild(tag);
+  _presetBarEl.appendChild(desc);
+  _presetBarEl.appendChild(btn);
+  _presetBarEl.hidden = false;
+  if (typeof syncComposerSpace === "function") syncComposerSpace();
+}
+function setPreset(id, reason) {
+  const pid = String(id || "").trim();
+  PRESET = pid;
+  PRESET_LOCKED = !pid && reason === "lock_baseline";
+  PRESET_REASON = pid ? String(reason || "") : "";
+  renderPresetBar();
+}
+window.setPreset = setPreset;
 const PILL_FORMS = {
   "润色文字": {
     opts: ["更通顺", "更简洁", "更正式"], opt0: 0,
@@ -7364,8 +8016,10 @@ function pillFormOpen(label, chip) {
      pillFormApply() 会清 PF_STATE，但预审面板的「确认执行」仍要带着预设。
      调用处 workspace.js 那一行字面量被 ui_check 钉死，所以只改函数签名。 */
   PRESET = PILL_PRESETS[(chip && chip.dataset.form) || label] || "";
+  PRESET_LOCKED = false;
+  PRESET_REASON = PRESET ? "场景选定" : "";
   const cfg = PILL_FORMS[label];
-  if (!cfg) return false;        // 无表单配置 → 调用方回退到 data-goal 直填
+  if (!cfg) { renderPresetBar(); return false; }        // 无表单配置 → 调用方回退到 data-goal 直填
   if (cfg.unattended && typeof setUnattended === "function") setUnattended(true);
   if (cfg.mentor && typeof setMentor === "function") setMentor(true);
   PF_STATE = { cfg, label, opt: cfg.opts ? cfg.opts[cfg.opt0 || 0] : null };
@@ -7383,6 +8037,7 @@ function pillFormOpen(label, chip) {
     rest.map(f => '<input class="pfn" data-k="' + f.k + '" data-ph="1" placeholder="' + esc(f.label) + '"' +
       (f.value != null ? ' value="' + esc(f.value) + '"' : "") + '>').join("");
   bar.hidden = false;
+  renderPresetBar();
   $("#pfClose").onclick = pillFormClose;
   const sel = $("#pfOpt");
   if (sel) sel.onchange = () => { PF_STATE.opt = sel.value; };
@@ -7391,7 +8046,7 @@ function pillFormOpen(label, chip) {
   $("#pfMain").focus();
   return true;
 }
-function pillFormClose() { const b = $("#pillForm"); b.hidden = true; b.innerHTML = ""; PF_STATE = null; }
+function pillFormClose() { const b = $("#pillForm"); b.hidden = true; b.innerHTML = ""; PF_STATE = null; renderPresetBar(); }
 /* 把模块条拼装成完整目标并收起 —— send() / previewContract() 开头各调一次。
    主槽位必填：空着就返回 null 并把输入框标红，不拦发送以外的路。 */
 function pillFormApply() {
@@ -7680,6 +8335,9 @@ async function replay(id) {
        彻底杜绝「先点胶囊、再点历史会话追问」把上一颗胶囊的预设串进旧会话。 */
   setMentor(false);
   PRESET = d.preset || "";
+  PRESET_LOCKED = false;
+  PRESET_REASON = PRESET ? "历史会话" : "";
+  if (typeof window.setPreset === "function" && typeof renderPresetBar === "function") renderPresetBar();
   delete $("#title").dataset.quiet;
   $("#title").textContent = d.goal || id;
   // 必须在 finish() **之前**设：finish→renderResult→decisions 当场就要读它。
@@ -7783,21 +8441,31 @@ async function refreshRkHub() {
     const title = (d.topic && d.topic.title) || d.slug || "默认课题";
     topEl.textContent = title;
     const lp = d.lab || {};
-    const pct = typeof lp.overall_pct === "number" ? Math.round(lp.overall_pct) : 0;
-    const due = ((lp.counts && lp.counts.overdue_total) || 0) + ((lp.counts && lp.counts.today_total) || 0);
+    const pctRaw = lp.overall_progress_pct != null ? lp.overall_progress_pct : lp.overall_pct;
+    const pct = typeof pctRaw === "number" ? Math.round(pctRaw) : 0;
+    const due = Number(lp.overdue != null ? lp.overdue : ((lp.counts && lp.counts.overdue_total) || 0)) +
+                Number(lp.today != null ? lp.today : ((lp.counts && lp.counts.today_total) || 0));
     const mCnt = (d.methods && d.methods.count) || 0;
-    statEl.textContent = " · 实验进度 " + pct + "% · 待办 " + due + " · 方法 " + mCnt;
+    const openBlk = (d.topic && d.topic.open_blockers) || 0;
+    const msScore = d.readiness && d.readiness.manuscript ? d.readiness.manuscript.score : null;
+    statEl.textContent = " · 实验进度 " + pct + "% · 待办 " + due + " · 方法 " + mCnt +
+      (openBlk ? " · 卡点 " + openBlk : "") +
+      (msScore != null ? " · 投稿就绪 " + Math.round(msScore) + "分" : "");
   } catch (e) {
     if (seq !== RK_HUB_SEQ) return;
     topEl.textContent = "默认课题";
     statEl.textContent = "";
   }
 }
+window.refreshRkHub = refreshRkHub;
 
 function initRkHub() {
   const emptyEl = $("#empty");
   if (!emptyEl) return;
+  const topicEl = $("#rkHubTopic");
+  if (topicEl) topicEl.title = "点击打开当前课题详情与大纲";
   emptyEl.addEventListener("click", e => {
+    if (e.target && e.target.id === "rkHubTopic") { goView("mentor"); return; }
     const btn = e.target && e.target.closest ? e.target.closest("[data-rk-cmd]") : null;
     if (!btn) return;
     const cmd = btn.dataset.rkCmd;

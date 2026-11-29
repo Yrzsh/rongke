@@ -219,12 +219,30 @@ def mentor_trace_audit(calls: list, answer: str = "",
 
     lib_hit = bool(pair_set)
     doc_tokens = len(_DOC_ID_RE.findall(text))
-    format_unreadable = bool(doc_tokens) and not cites
+    is_formal_numbered_paper = (
+        (not require_library)
+        and bool(re.search(r"^\s*#{1,4}\s*参考文献\b", text, re.M))
+        and bool(re.search(r"^\s*\[1\]\s+\S", text, re.M))
+        and bool(re.search(r"\[\d{1,3}\]", text))
+    )
+    format_unreadable = bool(doc_tokens) and not cites and not is_formal_numbered_paper
     if format_unreadable:
         judgments["citations_ground"] = None
         unknown.append(
             f"正文里出现 {doc_tokens} 个 doc_id，但一处都没能读成可复核的页码标注 —— "
             "标注格式读不到，无法判定（**未测**，不是「没有依据」）。")
+    elif is_formal_numbered_paper and doc_tokens and not cites:
+        # 正式期刊编号制稿件不允许正文留〔库·kb...〕标注；仍核对 doc_id 是否真存在于全库，防编造 id
+        _raw_dids = sorted(set(_DOC_ID_RE.findall(text)))
+        _fab_ids = [d for d in _raw_dids if lib_ids is not None and d not in lib_ids]
+        if _fab_ids:
+            judgments["citations_ground"] = False
+            reasons.append(
+                f"发现 {len(_fab_ids)} 个全库查无此 id 的 doc_id（库里共 {len(lib_ids)} 篇，"
+                f"如 {_fab_ids[0]}）—— 这不是「本次没命中」，是**本地可复算的编造**。"
+            )
+        else:
+            judgments["citations_ground"] = True
     else:
         judgments["citations_ground"] = (not bad) and (bool(cites) if lib_hit else True)
         if cites and bad:
@@ -242,7 +260,7 @@ def mentor_trace_audit(calls: list, answer: str = "",
                            "—— 用了不说，等于没依据")
 
     judgments["external_marked"] = True
-    if net_calls and not exts:
+    if net_calls and not exts and not is_formal_numbered_paper:
         judgments["external_marked"] = False
         reasons.append(f"联网补了 {len(net_calls)} 次（{net_calls[0]}…）却没标一处〔外网·来源〕")
     if exts and not net_calls:

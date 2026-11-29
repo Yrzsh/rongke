@@ -36,7 +36,9 @@ function deskBlocks(text) {
   const raw = String(text || "").replace(/\r\n?/g, "\n")
     /* 控制字符（换行 / 制表除外）直接丢掉：从 PDF 抽出来的稿子常带 U+0001 这类破码，
        留在页面上就是一块豆腐 —— 豆腐块永远不是正确答案。 */
-    .replace(/[\x00-\x08\x0b-\x1f]/g, "").trim();
+    .replace(/[\x00-\x08\x0b-\x1f]/g, "")
+    /* 剥除内部图表锚点注释（<!--rk:fig:xxx--> / <!--rk:tab:...-->），不露给读者。 */
+    .replace(/<!--\s*rk:[^>]*-->/g, "").trim();
   if (!raw) return [];
   const lines = raw.split("\n"), blank = /\n[ \t]*\n/.test(raw), out = [];
   let buf = [];
@@ -162,7 +164,11 @@ function deskHi(html, kw) {
    ★ 序号上限 3 位 ——「[2020]」是年份不是引注；后面紧跟 ( 的不认，那是链接残段。 */
 function deskCite(html) {
   return html.split(/(<[^>]*>)/).map((s, i) => i % 2 ? s :
-    s.replace(/\[(\d{1,3})\](?!\()/g, '<sup class="dcite" data-n="$1">[$1]</sup>')).join("");
+    s.replace(/(\[|［|〔|【)(\s*\d{1,3}(?:\s*[-–—－,，、～~至]\s*\d{1,3})*\s*)(\]|］|〕|】)(?!\()/g,
+      (m, l, inner, r) => {
+        const first = (/\d{1,3}/.exec(inner) || [])[0] || "";
+        return '<sup class="dcite" data-n="' + first + '">' + l + inner.trim() + r + "</sup>";
+      })).join("");
 }
 /* ═══ 期刊解剖学判据（顶层：ui_check 探针按函数切片可量）═══
    一篇"正常期刊论文"由固定部件拼成 —— 题名、前置件（作者/单位/日期）、摘要、
@@ -673,6 +679,11 @@ async function deskFillFigs() {
     /* 回来时可能用户已切到别的稿（rid 对不上就丢）—— 内嵌错稿的图比不嵌严重 */
     const gotFigs = Object.keys(figs).length > 0;
     if (gotFigs) DESK.figs = figs;
+    const wbs = all.filter(f => String(f.ext || "").toLowerCase() === "html");
+    if (rid === DESK.runId) {
+      DESK.workbenches = wbs;
+      if (typeof deskWbPaintBar === "function") deskWbPaintBar();
+    }
     /* ★ 重渲的条件不能只看"有没有图"：一份只产出 PDF、没有图片的任务，
        稿面本身不用重排，但**「原页」这个开关要亮起来** —— 那也是一次界面变化。
        （原来这里只判 gotFigs，于是纯 PDF 的任务里开关永远不出现。） */
@@ -717,12 +728,15 @@ function openDesk(o) {
   // 中间保底 400：连右栏最小 300 都塞不下 -> 不开，让位给主区（DSH：报"空间不够"让它自己关）
   if (window.innerWidth > 880 && !deskRoomOk()) return false;
   deskExitOrig();                    // 从原页模式切回正文：清掉原页的滚动/缩放残留
+  if (typeof deskWbExit === "function") deskWbExit();
   deskSetEditMode(false);
   DESK.text = String(o.text || "");
   DESK.title = o.title || "交付正文";
   DESK.meta = o.meta || "";
   DESK.runId = o.runId || "";
   DESK.filePath = o.filePath || "";
+  DESK.workbenches = [];
+  if (typeof deskWbPaintBar === "function") deskWbPaintBar();
   /* 图表内嵌的映射必须**每稿现拉** —— 上一稿的 figs 留着，就会把别人的图嵌进这一稿。
      同一句话对 docAbs 也成立：上一稿的 PDF 留着，这一稿的「原页」会打开**别人的原件**，
      而且界面上完全看不出来（开关亮着、点开是另一篇）—— 那是最坏的一类错。 */
@@ -919,6 +933,7 @@ async function openOrig(o) {
   ORIG.n = Math.max(1, parseInt(o.n == null ? "1" : o.n, 10) || 1);
   ORIG.total = 0; ORIG.zoom = ORIG_FIT; ORIG.rendered = false; ORIG.natW = 0;
   ORIG.whyNot = "";            // 上一份的"打不开原因"绝不许泄漏到下一份上
+  if (typeof deskWbExit === "function") deskWbExit();
   $("#deskOrig").hidden = false;
   $("#deskText").hidden = true;
   $("#deskToc").hidden = true;
@@ -1485,4 +1500,94 @@ async function checkLoginGate() {
   NEED_LOGIN = !!j.login_required && !j.signed_in;
   if (NEED_LOGIN) showLoginGate("这个控制台设了本地密码。");
   else hideLoginGate();
+}
+
+/* ═════════════ 右侧并行工作台（HTML 互动工作台 /iframe 切换）═════════════ */
+function deskArtUrl(rid, rel) {
+  return "/api/artifact?id=" + encodeURIComponent(rid) + "&path=" + encodeURIComponent(rel);
+}
+function deskWbLabel(path) {
+  const nm = String(path || "").split(/[\\/]/).pop() || path;
+  if (/写作台/i.test(nm)) return "写作台";
+  if (/排版台/i.test(nm)) return "排版台";
+  if (/机制图/i.test(nm)) return "机制图";
+  if (/稿件台/i.test(nm)) return "稿件台";
+  if (/canvas|deck|幻灯/i.test(nm)) return "演示台";
+  return nm.replace(/\.html?$/i, "");
+}
+function deskWbExit() {
+  DESK.wbPath = "";
+  const wb = $("#deskWb"); if (wb) wb.hidden = true;
+  const fr = $("#deskWbFrame"); if (fr && fr.src !== "about:blank") fr.removeAttribute("src");
+  const ext = $("#deskWbExt"); if (ext) ext.hidden = true;
+}
+function deskWbBackToDoc() {
+  deskWbExit();
+  const text = $("#deskText"); if (text) text.hidden = false;
+  const toc = $("#deskToc");
+  if (toc) toc.hidden = !(toc.querySelector("button[data-go]") || toc.querySelector("a.ref"));
+  $("#deskTitle").textContent = DESK.title || "交付正文";
+  $("#deskMeta").textContent = DESK.meta || "";
+  deskWbPaintBar();
+}
+function deskWbPaintBar() {
+  const bar = $("#deskWbBar"), tabs = $("#deskWbTabs"), ext = $("#deskWbExt");
+  if (!bar || !tabs) return;
+  const list = DESK.workbenches || [];
+  if (!list.length && !DESK.wbPath) { bar.hidden = true; tabs.innerHTML = ""; return; }
+  bar.hidden = false;
+  const activeWb = DESK.wbPath || "";
+  const docActive = !activeWb && !ORIG.on;
+  const btns = [
+    '<button type="button" class="dwbbtn' + (docActive ? " on" : "") + '" data-wb-doc="1">文稿</button>'
+  ].concat(list.map(f => {
+    const p = f.path || f.name || "";
+    const on = activeWb === p;
+    return '<button type="button" class="dwbbtn' + (on ? " on" : "") + '" data-wb-path="' +
+      esc(p) + '" title="' + esc(p) + '">' + esc(deskWbLabel(p)) + "</button>";
+  }));
+  tabs.innerHTML = btns.join("");
+  tabs.querySelectorAll("[data-wb-doc]").forEach(b => { b.onclick = () => deskWbBackToDoc(); });
+  tabs.querySelectorAll("[data-wb-path]").forEach(b => {
+    b.onclick = () => openDeskWorkbench(DESK.runId, b.dataset.wbPath, deskWbLabel(b.dataset.wbPath));
+  });
+  if (ext) {
+    if (activeWb && DESK.runId) {
+      ext.href = deskArtUrl(DESK.runId, activeWb);
+      ext.hidden = false;
+    } else {
+      ext.hidden = true;
+    }
+  }
+}
+async function openDeskWorkbench(runId, relPath, label) {
+  if (window.innerWidth > 880 && !deskRoomOk()) return false;
+  if (!DESK.runId || DESK.runId !== runId) {
+    DESK.runId = runId || "";
+    DESK.text = DESK.text || "";
+    DESK.title = label || relPath || "工作台";
+    DESK.meta = "并行工作台 · " + (relPath || "");
+    DESK.workbenches = DESK.workbenches || [];
+    try {
+      const d = await api("/api/artifacts?id=" + encodeURIComponent(DESK.runId));
+      DESK.workbenches = (d.files || []).filter(f => String(f.ext || "").toLowerCase() === "html");
+    } catch (e) {}
+  }
+  deskExitOrig();
+  deskSetEditMode(false);
+  DESK.wbPath = relPath || "";
+  const t = $("#deskText"); if (t) t.hidden = true;
+  const toc = $("#deskToc"); if (toc) toc.hidden = true;
+  const wb = $("#deskWb"); if (wb) wb.hidden = false;
+  const fr = $("#deskWbFrame");
+  if (fr && DESK.runId && DESK.wbPath) {
+    fr.src = deskArtUrl(DESK.runId, DESK.wbPath);
+  }
+  $("#deskTitle").textContent = (label || deskWbLabel(DESK.wbPath)) + "（工作台）";
+  $("#deskMeta").textContent = DESK.wbPath;
+  if (window.innerWidth > 880) deskSetW(DESK_W_SET ? DESK_W : deskFirstW());
+  $("#desk").dataset.open = "1";
+  $("#btnDesk").classList.add("on");
+  deskWbPaintBar();
+  return true;
 }

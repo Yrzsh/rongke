@@ -26,6 +26,22 @@ _SECTION = "external-typeset-desk"
 #: 规格口径单源：工具描述、提示段、零参数模板共用 `typeset.SPEC_GUIDE`。
 SPEC_GUIDE = TS.SPEC_GUIDE
 
+
+def _load_aitypeset():
+    """按 `__file__` 反查项目根并按需导入独立包 aitypeset（不在 mount 期导入）。"""
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    s = str(root)
+    if s not in sys.path:
+        sys.path.insert(0, s)
+    try:
+        import aitypeset
+    except Exception:                                        # noqa: BLE001
+        return None
+    if not all(hasattr(aitypeset, n) for n in ("Typesetter", "apply")):
+        return None
+    return aitypeset
+
 _TEMPLATE = {
     "style": "journal-cn",
     "meta": {"title": "论文标题", "authors": "作者", "affiliation": "单位",
@@ -106,7 +122,36 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
             return None, "", str(e)
 
     def _fn_typeset(spec=None, path: str = "", style: str = "journal-cn",
-                    out: str = "") -> str:
+                    out: str = "", action=None) -> str:
+        if action is not None:
+            at = _load_aitypeset()
+            if at is None:
+                return json.dumps({"ok": False, "error": "aitypeset 模块不可用"},
+                                  ensure_ascii=False)
+            root = _wd()
+            act = action
+            if isinstance(act, str):
+                try:
+                    act = json.loads(act)
+                except ValueError as e:
+                    return json.dumps({"ok": False, "error": f"action 不是合法 JSON：{e}"},
+                                      ensure_ascii=False)
+            if not isinstance(act, dict):
+                return json.dumps({"ok": False, "error": "action 必须是对象"},
+                                  ensure_ascii=False)
+            act = dict(act)
+            try:
+                for pk in ("state_path", "path", "out"):
+                    if act.get(pk):
+                        act[pk] = str(_safe(root, act[pk]))
+                if style and "style" not in act and act.get("op") in ("import_markdown", "set_style"):
+                    act["style"] = style
+                if out and "out" not in act and act.get("op") == "export":
+                    act["out"] = str(_safe(root, out))
+            except ValueError as e:
+                return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+            ts = at.Typesetter(root)
+            return json.dumps(ts.apply(act), ensure_ascii=False, default=str)
         if spec is None and not path:
             # 「零参数拿模板」：降低调用阻力，同 deck_plan / diagram_svg 的规格单源。
             return json.dumps({
@@ -280,7 +325,8 @@ def _register_tools(ctx: dict, cfg: dict) -> list[str]:
           "path": {"type": "string", "description": "现成 .md 稿件路径；给了它就不必写 blocks"},
           "style": {"type": "string", "enum": list(TS.STYLES),
                     "description": "体例，默认 journal-cn"},
-          "out": {"type": "string", "description": "输出 HTML 路径，默认 排版台.html"}},
+          "out": {"type": "string", "description": "输出 HTML 路径，默认 排版台.html"},
+          "action": {"type": "object", "description": "增量排版状态面动作（aitypeset，含 op：guide/catalog/import_markdown/diagnose/auto_fix/set_style/patch_block/render/export/snapshot/restore），填了它就走持久化状态面"}},
          [], _fn_typeset, True),
         ("typeset_export",
          "把当前排版状态导出成 .docx（3.12 + python-docx）或 .tex（纯标准库），"

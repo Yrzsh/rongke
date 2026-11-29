@@ -217,10 +217,12 @@ def _deep_merge(base: dict, over: dict) -> dict:
 
 
 def _read_json(p: Path) -> dict:
-    if not p.exists():
-        return {}
     try:
+        if not p.exists():
+            return {}
         return json.loads(p.read_text(encoding="utf-8"))
+    except PermissionError:
+        return {}
     except Exception as e:
         raise RuntimeError(f"配置解析失败 {p}: {e}") from e
 

@@ -2,17 +2,18 @@
 :root{--rail-w:clamp(236px,19vw,280px);--top-h:48px;--app-top:0px;--composer-clear:190px;--reading-w:min(100%,940px)}
 html,body{height:100%;overflow:hidden}
 .app{height:100dvh;min-height:0;padding-top:var(--app-top);isolation:isolate}
-.side{width:var(--rail-w);background:var(--rk-sidebar-grad);border-right:var(--hair) solid var(--line-1)}
-.main{min-height:0;border-radius:0;background:radial-gradient(920px 420px at 50% -8%,rgba(117,153,192,.10),transparent 65%),var(--bg)}
-.top{height:var(--top-h);padding:0 20px;background:color-mix(in srgb,var(--bg-overlay) 82%,transparent)}
+.side{width:var(--rail-w);background:var(--bg-platform);border-right:1px solid var(--line-1)}
+.main{min-height:0;border-radius:0;background:var(--bg)}
+.top{height:var(--top-h);padding:0 20px;background:var(--bg);border-bottom:1px solid var(--line-1)}
 .scroll{min-height:0;scrollbar-gutter:stable;scroll-padding-bottom:var(--composer-clear)!important}
 #v-chat.on{min-height:100%;min-width:0}
 #v-chat.on>.wbc{padding-top:14px}
-#v-chat.on>.empty{flex:none!important;min-height:0!important;padding:24px 24px 10px!important;display:block!important}
+#v-chat.on>.empty:not([hidden]){flex:none!important;min-height:0!important;padding:24px 24px 10px!important;display:block!important}
+#v-chat.on>.empty[hidden]{display:none!important}
 .herohead{justify-content:flex-start;gap:12px}
-.herohead .em{width:38px;height:38px;flex:none}
-.herohead h2{font-size:clamp(20px,2vw,28px);line-height:1.25;letter-spacing:-.025em}
-.empty>p{margin:8px 0 0 50px;text-align:left;font-size:13px}
+.herohead .em{width:32px;height:32px;flex:none}
+.herohead h2{font-size:clamp(20px,2vw,24px);font-weight:500;line-height:1.25;letter-spacing:-.02em}
+.empty>p{margin:6px 0 0 0;text-align:left;font-size:13px}
 .composer{padding:6px 24px 12px;background:linear-gradient(180deg,transparent 0px,var(--paper) 34px)}
 .cwrap{max-width:var(--composerw)}
 .cbox{border-radius:20px;box-shadow:0 0 0 .5px var(--line-2),0 6px 24px rgba(20,38,64,.06)}

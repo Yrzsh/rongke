@@ -32,21 +32,133 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-#: 长综述的步数预算。2026-11-09 实测：40 步时稿写到第 6 章、无文献表、
-#: 0 次交付门；第 50 步才交付成功（含 1 次打回补正）。70 = 50 步实证值
-#: + 20 步余量给「打回后补正 / 图面门 / 文献核验」。不是拍脑袋的常数：
-#: 它由 50 篇文献下限 + 5–8 章分节 + 先出图 + 一次检验的工作量倒推。
-LONG_REVIEW_STEPS = 70
+#: 长综述的步数预算。50+ 篇文献检索与读回 + 冻结大纲 + 先出图过体检 +
+#: 6-8 章分节写作 + 全稿润色 + 模拟审稿闭环，70 步仅够写到初稿就触发收尾告急；
+#: 抬到 100 步并配合 3 次×30 步无人值守自动续步，给足润色与审稿余量。
+LONG_REVIEW_STEPS = 100
 
 #: 写作形状自动挂载的能力预设。显式 `preset` 永远优先。
 AUTO_PRESET_WRITING = "paper-writing"
 
-#: 长综述步数耗尽时的「无人值守」兜底。2026-11-09 实测：默认请求两次都
-#: 在第 40/70 步弹 `step_limit` 等人点「继续」，没等到就白耗 300 s 再失败。
-#: 一次请求要能自己走完 —— 步数将尽时自动续一段，并如实记事件、设硬上限，
-#: 绝不无限续。短任务 / 问答一律不启用（`auto_extend_steps=0`）。
-AUTO_EXTEND_STEPS = 20
-MAX_AUTO_EXTENDS = 2
+# ── 智能预设推断（自由文本与预审单统一口径，不改 resolve_shape 默认行为）──
+_GOAL_LAB_OR_MENTOR_RE = re.compile(
+    r"lab_plan|lab_record|method_record|outline_save|"
+    r"接收以下实验计划|存入当前课题的实验台账|制定结构化开题大纲|"
+    r"作为我的导师指导推进|以导师视角审查|以导师视角诊断|准备开题答辩|导师预演视角指出",
+    re.I,
+)
+_GOAL_PPT_KEYS = (
+    "compose_deck", "ppt", "pptx", "幻灯片", "演示文稿", "做一份演示", "组会ppt", "汇报ppt", "汇报 pp"
+)
+_GOAL_STATS_KEYS = ("统计审查", "伪重复", "多重比较", "不确定度", "审查我这份结果的统计")
+_GOAL_FIGURE_KEYS = (
+    "diagram_svg", "机制图", "技术路线图", "机制流程图", "出版级配图", "科研配图", "画一张图", "配图"
+)
+_GOAL_WRITING_KEYS = (
+    "论文", "综述", "引言", "讨论", "方法节", "结果节", "摘要", "初稿", "正文", "草稿",
+    "稿件", "投稿材料", "起草", "撰写", "润色", "改写", "manuscript", "introduction",
+    "discussion", "abstract", "cover letter",
+)
+
+
+def _has_non_negated(blob: str, keys: tuple[str, ...]) -> bool:
+    """检查关键词列表中是否至少有一项在非否定语境下命中。"""
+    from .stages import _only_negated
+
+    low = blob.lower()
+    for kw in keys:
+        k = kw.lower()
+        if k in low and not _only_negated(low, k):
+            return True
+    return False
+
+
+def infer_preset_for_goal(
+    goal: str,
+    contract: Any = None,
+    *,
+    answer_only: bool = False,
+) -> tuple[str, str]:
+    """根据任务目标与（可选）契约草稿推断最匹配的能力预设。
+
+    返回 ``(preset_id, reason)``；纯问答、通用对话、实验计划/导师治理类任务或
+    无可信信号时返回 ``("", "")``。本函数刻意**不改变** ``resolve_shape()``
+    的默认规则，仅用于前端预审推荐、``/api/run`` 未锁基线的自由输入路由与生态移交。
+    """
+    raw = str(goal or "").strip()
+    if answer_only or not raw:
+        return ("", "")
+
+    if isinstance(contract, dict):
+        c_ao = bool(contract.get("answer_only", False))
+        c_writing = bool(contract.get("needs_writing", False))
+        c_figure = bool(contract.get("needs_figure", False))
+        c_stages = [str(x).strip() for x in (contract.get("stages") or []) if str(x).strip()]
+        c_delivs = [str(x).strip().lower() for x in (contract.get("deliverables") or []) if str(x).strip()]
+    elif contract is not None:
+        c_ao = bool(getattr(contract, "answer_only", False))
+        c_writing = bool(getattr(contract, "needs_writing", False))
+        c_figure = bool(getattr(contract, "needs_figure", False))
+        c_stages = [str(x).strip() for x in (getattr(contract, "stages", None) or []) if str(x).strip()]
+        c_delivs = [str(x).strip().lower() for x in (getattr(contract, "deliverables", None) or []) if str(x).strip()]
+    else:
+        c_ao = False
+        c_writing = False
+        c_figure = False
+        c_stages = []
+        c_delivs = []
+
+    if c_ao:
+        return ("", "")
+
+    low = raw.lower()
+    has_pptx_deliv = any(d.endswith(".pptx") for d in c_delivs)
+    has_ppt_hit = has_pptx_deliv or _has_non_negated(low, _GOAL_PPT_KEYS)
+
+    # 实验台账拆解、大纲存储、纯导师推进/报告挑刺/答辩追问不主动挂硬门预设
+    if _GOAL_LAB_OR_MENTOR_RE.search(raw) and not has_ppt_hit:
+        return ("", "")
+
+    from .stages import infer_stages
+
+    stage_set = set(c_stages) if c_stages else {st.id for st in infer_stages(raw)}
+
+    if has_pptx_deliv or ("slides" in stage_set and "draft" not in stage_set) or has_ppt_hit:
+        return ("deck", "检测到幻灯片/PPT 交付需求，自动匹配「汇报幻灯片」预设")
+
+    if ("stats" in stage_set and "draft" not in stage_set) or (
+        _has_non_negated(low, _GOAL_STATS_KEYS) and "draft" not in stage_set
+    ):
+        return ("stats-review", "检测到统计方法与结果审查需求，自动匹配「统计审查」预设")
+
+    has_fig_hit = _has_non_negated(low, _GOAL_FIGURE_KEYS)
+    if (
+        ("figure" in stage_set or c_figure or has_fig_hit)
+        and "draft" not in stage_set
+        and "polish" not in stage_set
+        and not _has_non_negated(low, _GOAL_WRITING_KEYS)
+    ):
+        return ("figure", "检测到科研配图/机制图需求，自动匹配「出版级配图」预设")
+
+    if ("draft" in stage_set or "polish" in stage_set) or (
+        c_writing
+        and "proposal" not in stage_set
+        and "patent" not in stage_set
+        and _has_non_negated(low, _GOAL_WRITING_KEYS)
+    ):
+        return ("paper-writing", "检测到论文/章节写作或润色需求，自动匹配「论文写作」预设")
+
+    if {"verify", "read", "cite"} & stage_set:
+        return ("lit-verify", "检测到文献精读或引注核验需求，自动匹配「文献核验」预设")
+
+    if "search" in stage_set:
+        return ("lit-search", "检测到文献检索与对比整理需求，自动匹配「文献检索」预设")
+
+    return ("", "")
+
+#: 长综述步数耗尽时的「无人值守」兜底。
+AUTO_EXTEND_STEPS = 30
+MAX_AUTO_EXTENDS = 3
 
 
 def should_auto_extend(kind: str, tool_names, auto_extends: int) -> bool:
@@ -66,7 +178,7 @@ def should_auto_extend(kind: str, tool_names, auto_extends: int) -> bool:
     if kind == "long_review":
         return True
     if kind == "writing":
-        return "write_file" in names and "deliver_task" not in names
+        return bool({"write_file", "edit_file", "paper_studio"} & names) and "deliver_task" not in names
     return False
 
 #: 正文类后缀。原先分散在 `loop._PROSE_SUFFIXES` 与 `_written_files` 两处。

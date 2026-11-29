@@ -465,9 +465,9 @@ check("★ 长综述步数耗尽：一个窗都不弹（一次请求不靠人点
       _hits9, [])
 check("★ 自动续步真发了事件且如实记了加了多少", len(_e9), 1)
 if _e9:
-    check("  续的是 shape 的 20 步，max_steps 从 2 → 22",
-          (_e9[0]["add"], _e9[0]["max_steps"]), (20, 22))
-    check("  事件写明硬上限（不许无限续）", _e9[0]["max_times"], 2)
+    check("  续的是 shape 的 30 步，max_steps 从 2 → 32",
+          (_e9[0]["add"], _e9[0]["max_steps"]), (30, 32))
+    check("  事件写明硬上限（不许无限续）", _e9[0]["max_times"], 3)
 check("★ 续完后第 3 步真的跑到了（success=True / steps=3）",
       (_r9.success, _r9.steps), (True, 3))
 check("  且零 intervene_* 事件",

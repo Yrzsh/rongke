@@ -540,7 +540,20 @@ def _layout(nodes: list[dict], edges: list[dict], direction: str,
     route = (hints or {}).get("route") or {}
     align_groups = (hints or {}).get("align") or []
     ids = [n["id"] for n in nodes]
+    node_groups = {n["id"]: str(n.get("group") or "") for n in nodes}
     back = _break_cycles(ids, edges)
+    pair_edges: dict[tuple[str, str], list[int]] = {}
+    for k, e in enumerate(edges):
+        pair = tuple(sorted((e["from"], e["to"])))
+        pair_edges.setdefault(pair, []).append(k)
+    edge_port_off: dict[int, float] = {}
+    edge_tie_rank: dict[int, float] = {}
+    for _pair, eks in pair_edges.items():
+        if len(eks) >= 2:
+            m = len(eks)
+            for idx, k in enumerate(eks):
+                edge_port_off[k] = (idx - (m - 1) / 2.0) * 12.0
+                edge_tie_rank[k] = idx * 1e-3
     # 布局方向的边表（回边临时反转）
     dag: list[tuple[str, str, int]] = []
     for k, e in enumerate(edges):
@@ -629,12 +642,38 @@ def _layout(nodes: list[dict], edges: list[dict], direction: str,
                 k = dummy_owner.get(i)
                 if k is not None and k in back:
                     r = route.get(str(k)) or route.get(k)
-                    if r == "top":
-                        return -1e9
-                    return 1e9          # bottom 与「没声明」同侧
-                return bary(i)
+                    base = -1e9 if r == "top" else 1e9
+                    return base + edge_tie_rank.get(k, 0.0)
+                return bary(i) + (edge_tie_rank.get(k, 0.0) if k is not None else 0.0)
 
             order[L] = sorted(order[L], key=lambda i: (rank(i), pos[i]))
+            for j, i in enumerate(order[L]):
+                pos[i] = j
+
+    # 同层交错区室聚拢：同一层内若某个区室被拆成不连续段，先把该区室成员靠拢
+    for L in sorted(order):
+        real_idx = [idx for idx, i in enumerate(order[L]) if i in node_groups]
+        real_nodes = [order[L][idx] for idx in real_idx]
+        seen_span: dict[str, list[int]] = {}
+        for r_pos, nid in enumerate(real_nodes):
+            g = node_groups.get(nid, "")
+            if g:
+                seen_span.setdefault(g, []).append(r_pos)
+        interleaved = any(
+            len(ps) >= 2 and (ps[-1] - ps[0] + 1) > len(ps)
+            for ps in seen_span.values()
+        )
+        if interleaved:
+            g_anchor = {g: sum(ps) / len(ps) for g, ps in seen_span.items()}
+            reordered = sorted(
+                enumerate(real_nodes),
+                key=lambda item: (
+                    g_anchor[node_groups[item[1]]] if node_groups.get(item[1]) else float(item[0]),
+                    item[0],
+                ),
+            )
+            for idx, (_old_p, nid) in zip(real_idx, reordered):
+                order[L][idx] = nid
             for j, i in enumerate(order[L]):
                 pos[i] = j
 
@@ -705,11 +744,18 @@ def _layout(nodes: list[dict], edges: list[dict], direction: str,
     polys: dict[int, list[tuple[float, float]]] = {}
     for k, ch in chain.items():
         pts: list[tuple[float, float]] = []
+        raw_off = edge_port_off.get(k, 0.0)
         for j, i in enumerate(ch):
             fc, cc = center[i]
             if j == 0:
+                if raw_off:
+                    lim = max(4.0, min(16.0, cs(i) * 0.34))
+                    cc = cc + max(-lim, min(lim, raw_off))
                 pts.append((fc + fs(i) / 2, cc) if lr else (cc, fc + fs(i) / 2))
             elif j == len(ch) - 1:
+                if raw_off:
+                    lim = max(4.0, min(16.0, cs(i) * 0.34))
+                    cc = cc + max(-lim, min(lim, raw_off))
                 pts.append((fc - fs(i) / 2, cc) if lr else (cc, fc - fs(i) / 2))
             else:
                 pts.append((fc, cc) if lr else (cc, fc))
@@ -747,19 +793,39 @@ def _arrowhead(pts: list[tuple[float, float]], kind: str) -> list[tuple[float, f
             (bx - px * _ARROW_HALF, by - py * _ARROW_HALF)]
 
 
+def _legend_line_style(it: dict) -> str:
+    """图例项对应的线型（solid / dashed / arrow）；非线条条目返回空串。"""
+    if it.get("icon"):
+        return ""
+    line = str(it.get("line") or it.get("style") or it.get("edge_kind") or "").strip().lower()
+    if line:
+        return line
+    lbl = str(it.get("label") or "").strip()
+    if lbl.startswith("虚线"):
+        return "dashed"
+    if lbl.startswith("实线"):
+        return "solid"
+    return ""
+
+
 def _legend_width(items: list[dict]) -> float:
-    """图例一行的自然宽度（不含左右 margin）。图元/色块 + 文字 + 项间距。"""
+    """图例一行的自然宽度（不含左右 margin）。图元/色块/线样 + 文字 + 项间距。"""
     total = 0.0
     for it in items:
-        total += (LEGEND_H + 6.0) if (it.get("icon") or it.get("color")) else 0.0
+        if it.get("icon"):
+            total += LEGEND_H + 6.0
+        elif _legend_line_style(it):
+            total += 20.0 + 6.0
+        elif it.get("color"):
+            total += 17.0 + 6.0
         total += text_advance_em(str(it.get("label") or "")) * LEGEND_SIZE + 20.0
     return total
 
 
 def _draw_legend(C, items: list[dict], x: float, y: float) -> None:
-    """画图例：每一项是「小图元或色块 + 名称」，一行排开。
+    """画图例：每一项是「小图元 / 线样 / 色块 + 名称」，一行排开。
 
-    图例是机制图的**读图契约**：细胞膜、外泌体、激活/抑制这些符号不解释，
+    图例是机制图的**读图契约**：细胞膜、外泌体、激活/抑制、实线/虚线这些符号不解释，
     读者只能猜。给 AI 一个显式字段，比要求它「自己画个图例在角落」可靠得多。
     """
     from rongke import svgbio as _bio
@@ -768,6 +834,7 @@ def _draw_legend(C, items: list[dict], x: float, y: float) -> None:
     cursor = x
     for it in items:
         icon = it.get("icon")
+        lstyle = _legend_line_style(it)
         if icon:
             iw, ih = _bio.ICON_SIZE.get(icon, (LEGEND_H, LEGEND_H))
             k = LEGEND_H / max(iw, ih)
@@ -775,9 +842,24 @@ def _draw_legend(C, items: list[dict], x: float, y: float) -> None:
                 icon, cursor + (LEGEND_H - iw * k) / 2,
                 y + (LEGEND_H - ih * k) / 2, iw * k, ih * k, ""))
             cursor += LEGEND_H + 6.0
+        elif lstyle:
+            cy = y + LEGEND_H / 2
+            col = str(it.get("color") or _INK)
+            dash_attr = ' stroke-dasharray="5,4"' if "dash" in lstyle else ""
+            C.fragment(
+                f'<polyline points="{cursor:.2f},{cy:.2f} {cursor + 20.0:.2f},{cy:.2f}" '
+                f'fill="none" stroke="{col}" stroke-width="1.30"{dash_attr} class="frame"/>'
+            )
+            if "arrow" in lstyle:
+                C.fragment(
+                    f'<polygon points="{cursor + 20.0:.2f},{cy:.2f} '
+                    f'{cursor + 15.0:.2f},{cy - 2.6:.2f} {cursor + 15.0:.2f},{cy + 2.6:.2f}" '
+                    f'fill="{col}" class="frame"/>'
+                )
+            cursor += 20.0 + 6.0
         elif it.get("color"):
             C.rect(cursor, y + 5.0, 17.0, LEGEND_H - 10.0, _PAPER,
-                   stroke=str(it["color"]), stroke_width=_NODE_STROKE_W)
+                   stroke=str(it["color"]), stroke_width=_NODE_STROKE_W, cls="frame")
             cursor += 17.0 + 6.0
         label = str(it.get("label") or "")
         C.text(cursor, y + LEGEND_H / 2 + LEGEND_SIZE * 0.32, label,
@@ -1507,34 +1589,34 @@ def render_diagram(spec: dict, out: str | Path,
                     mx + (w_l + 4.0) / 2, my - 5.0 + EDGE_SIZE * _LINE_H + 2.0)
 
         def avoid(k: int, c: float) -> tuple[float, float]:
-            """候选位置压到别的连线 / 已放的标签就沿 cross 轴就近挪一档。
+            """候选位置压到别的连线 / 已放的标签就就近挪一档。
 
-            TB 的 cross 是水平方向：两条斜边交叉时，**怎么横挪都还在另一条线上**
-            （2026-11-14 插图模式 TB 实测：「辅助」压在 cd8→efft 上）。所以 TB
-            额外允许沿 flow 轴在空档内上下微调几像素；LR 不需要这个维度。
+            LR 的 cross 是竖直方向：优先按 flow_axis 之外的 cross_axis 挪位；
+            TB 的 cross 是水平方向：先留在当前边附近沿 flow_axis 上下微调，
+            避免被斜边一撞就直接横漂跨过邻居边；若仍撞线再横向微调且限制最大横漂。
             """
             step = (EDGE_SIZE * _LINE_H + 6.0) if lr else (
                 label_em.get(k, 0.0) * EDGE_SIZE * _WIDTH_SAFETY + 10.0)
             main_steps = (0.0,) if lr else (0.0, -7.0, 7.0, -14.0, 14.0)
-            for moff in main_steps:
-                for m in _AVOID_STEPS:
-                    cc = c + m * step
-                    b = lab_box(k, cc, moff)
-                    # 出界检查要沿 **cross 轴**：LR 的 cross 是 y（对画布高），
-                    # TB 的 cross 是 x（对画布宽）。早先一律拿 y 对 bound，
-                    # TB 下 bound=w 而 y 早已超过它 ⇒ 所有候选都被判出界，
-                    # 让位等于没开（插图模式 TB 的「辅助」压线就是这么来的）。
-                    if lr:
-                        if b[1] < 2.0 or b[3] > bound - 2.0:
-                            continue
-                    elif b[0] < 2.0 or b[2] > bound - 2.0:
+            candidates = ([(m, moff) for moff in main_steps for m in _AVOID_STEPS]
+                          if lr else
+                          [(m, moff) for m in _AVOID_STEPS for moff in main_steps])
+            for m, moff in candidates:
+                cc = c + m * step
+                if not lr and m != 0 and abs(cc - c) > max(step, 56.0) + 1e-6:
+                    continue
+                b = lab_box(k, cc, moff)
+                if lr:
+                    if b[1] < 2.0 or b[3] > bound - 2.0:
                         continue
-                    hit = any(_seg_hit(pts[i], pts[i + 1], b)
-                              for kk, pts in enumerate(polys) if kk != k
-                              for i in range(len(pts) - 1))
-                    if hit or any(_rect_ov(b, tb) for tb in taken):
-                        continue
-                    return cc, moff
+                elif b[0] < 2.0 or b[2] > bound - 2.0:
+                    continue
+                hit = any(_seg_hit(pts[i], pts[i + 1], b)
+                          for kk, pts in enumerate(polys) if kk != k
+                          for i in range(len(pts) - 1))
+                if hit or any(_rect_ov(b, tb) for tb in taken):
+                    continue
+                return cc, moff
             return c, 0.0               # 挪不开就原位画，工艺审计会如实报出来
 
         for k, cross in items:

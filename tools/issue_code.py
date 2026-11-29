@@ -28,7 +28,7 @@ from rongke import license as L                       # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from issuing_lib import (                             # noqa: E402
     PLANS, CHANNELS, DEFAULT_LEDGER, build_payload, renew_payload,
-    issue_once, new_order_id,
+    upgrade_payload, issue_once, new_order_id,
 )
 
 DEFAULT_KEY = Path.home() / ".rongke" / "issuing_key.txt"
@@ -64,9 +64,16 @@ def _issue_v2(a, sk: bytes, customer: str, mid: str,
             raise ValueError("旧码没有 plan_id；续期请显式给 --plan-id")
         duration = a.duration_days if a.duration_days is not None else a.days
         channel = a.channel if a.channel != "paid" else "renewal"
-        payload = renew_payload(old_payload, order_id=oid,
-                                duration_days=duration,
-                                channel=channel, plan_id=pid)
+        if getattr(a, "upgrade", False):
+            payload = upgrade_payload(
+                old_payload, new_plan_id=pid, order_id=oid,
+                duration_days=a.duration_days, channel=channel,
+                carry_remaining=bool(getattr(a, "carry_remaining", False)),
+            )
+        else:
+            payload = renew_payload(old_payload, order_id=oid,
+                                    duration_days=duration,
+                                    channel=channel, plan_id=pid)
     else:
         if not a.plan_id:
             raise ValueError("v2 签发需要 --plan-id（或用 --renew 续一张旧码）")
@@ -105,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="期限天数；0=永久。不给则取档位默认值")
     ap.add_argument("--seats", type=int, default=None, help="席位数；不给则取档位默认值")
     ap.add_argument("--renew", default="", help="用一张旧码续期（起点接旧码到期日）")
+    ap.add_argument("--upgrade", action="store_true", help="配合 --renew + --plan-id 执行档位升级/换档")
+    ap.add_argument("--carry-remaining", action="store_true", help="升级时把旧码剩余天数折算并入新期限")
     ap.add_argument("--ledger", default=str(DEFAULT_LEDGER),
                     help="签发台账 jsonl（默认 ~/.rongke/issuing/issued.jsonl）")
     a = ap.parse_args(argv)

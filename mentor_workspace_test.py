@@ -575,8 +575,8 @@ print("\n── 9. 注册面：课题工具集恰好 20 个，且与文档口径
 #   但那是**自由文本** —— 没有任何一处强制回答「这句话靠哪个数据成立」。
 #   新的“开题大纲”把「要写什么」与「要做什么」用 id 连成一条线，
 #   断线当场报出来 —— 这是新的**结构**，不是又一份散文建议。
-# ★ 后续新增 `lab_plan`（实验计划拆解与随访排期）后课题工具计 21 个。
-check("★ 课题工具恰好 21 个（与 `docs/产品说明.md`、`product_doc_test` 同口径）",
+# ★ 后续新增 `lab_plan`（实验计划拆解与随访排期）与 `topic_ecosystem`（全生态体检/同步/交接）后课题工具计 22 个。
+check("★ 课题工具恰好 22 个（与 `docs/产品说明.md`、`product_doc_test` 同口径）",
       sorted(_tf), ["advisor_read", "advisor_save", "advisor_status",
                     "lab_method", "lab_plan", "lab_record", "lab_report",
                     "method_record", "method_status",
@@ -584,8 +584,8 @@ check("★ 课题工具恰好 21 个（与 `docs/产品说明.md`、`product_doc
                     "patent_leads",
         "plate_qc",
                     "raise_blocker",
-                    "resolve_blocker", "topic_link", "topic_status", "topic_update",
-                    "topic_use", "topic_write"])
+                    "resolve_blocker", "topic_ecosystem", "topic_link", "topic_status",
+                    "topic_update", "topic_use", "topic_write"])
 check("★ `topic_status` 的 schema 是**加**字段（slug 还在，旧调用方不受影响）",
       sorted(L.TOPIC_STATUS_SCHEMA["properties"]),
       ["doc", "limit", "offset", "slug", "status"])

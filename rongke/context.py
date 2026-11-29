@@ -74,6 +74,7 @@ FOLD_MIN_GAIN_CHARS = 200  # 仅 L3，且**仅当前缀已经在本下标之前�
 BRIEF_MARK = "【上下文出清·台账摘要】"   # L5 的识别锚，靠它保证不重复追加
 LEDGER_BRIEF_N = 24       # L5 摘要里最多列多少次调用
 REMIND_MARK = "【目标重申"    # `_reminder` 的开头，见 loop._reminder
+READINESS_MARK = "【交付就绪度"  # `readiness.TITLE` 开头，见 loop._build_readiness
 
 # ══════════════ 为什么保护窗口必须按「步」算，不能按「条」算 ══════════════
 # 2026-10-15 实测（run 20261015-193936，课题 hirsutella-sinensis-breeding）：
@@ -214,6 +215,14 @@ def spill(tc: Any) -> str:
     seq = getattr(tc, "seq", None)
     name = str(getattr(tc, "name", "tool") or "tool")
     body = str(getattr(tc, "result", "") or "")
+    existing = str(getattr(tc, "spill_path", "") or "").strip()
+    if existing:
+        try:
+            ep = Path.cwd() / existing
+            if ep.is_file() and ep.stat().st_size > 0:
+                return existing
+        except Exception:
+            pass
     if seq is None or not body:
         return ""
     # 工具名进文件名前先收敛成安全字符：它来自注册表，但仍不许路径分隔符落地。
@@ -388,24 +397,28 @@ def plan(messages: list[dict], trace_by_id: dict,
             continue
         if role == "tool":
             p[1 if trace_by_id.get(m.get("tool_call_id") or "") is not None else 2].append(i)
-        elif role == "user" and body.startswith(REMIND_MARK):
+        elif role == "user" and body.startswith((REMIND_MARK, READINESS_MARK)):
             p[3].append(i)
         elif role == "assistant":
             # ★ 只动 content。`tool_calls` 必须逐字节原样留着 —— 少了它，下一轮
             #   API 直接报错（`loop` 里"必须原样保留"那条纪律）。
             if len(body) > ASSISTANT_HEAD:
                 p[4].append(i)
-    # 重申折叠：判据要看**全局**最后一次重申在哪，而不是"可动区里有几条"。
-    # 写错成后者的话（第一版就是这么错的）：旧重申落在可动区、新那条落在
-    # keep_live 保护区 —— 这恰恰是最常见的形状 —— 结果一条都不折，白看着它每步重发。
+    # 重申 / 就绪简报折叠：判据看**全局**最后一次各自出现在哪，
+    # 最近的那一条（即使落在可动区外）各自独立保活，更早的进 L3 折叠。
     _all_remind = [i for i, m in enumerate(messages)
                    if m.get("role") == "user"
                    and str(m.get("content") or "").startswith(REMIND_MARK)]
-    if _all_remind:
-        _last = _all_remind[-1]
-        p[3] = [i for i in p[3] if i < _last]
-    else:
-        p[3] = []
+    _all_ready = [i for i, m in enumerate(messages)
+                  if m.get("role") == "user"
+                  and str(m.get("content") or "").startswith(READINESS_MARK)]
+    _last_remind = _all_remind[-1] if _all_remind else -1
+    _last_ready = _all_ready[-1] if _all_ready else -1
+    p[3] = [
+        i for i in p[3]
+        if (str(messages[i].get("content") or "").startswith(REMIND_MARK) and i < _last_remind)
+        or (str(messages[i].get("content") or "").startswith(READINESS_MARK) and i < _last_ready)
+    ]
     return p
 
 
@@ -415,6 +428,9 @@ def _replacement(m: dict, lvl: int, tc: Any) -> str | None:
     if lvl == 2:
         return _stub_orphan(m)
     if lvl == 3:
+        if str(m.get("content") or "").startswith(READINESS_MARK):
+            return (f"{READINESS_MARK}·已折叠】更早的一次就绪简报，"
+                    "最新简报仍在下文。")
         return (f"{REMIND_MARK}·已折叠】更早的一次重申与最近一次同文，"
                 f"最近的那份仍在下面。")
     if lvl == 4:

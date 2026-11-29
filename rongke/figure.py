@@ -335,6 +335,21 @@ class FigureContract:
                 return [x.strip() for x in v.split(",") if x.strip()]
             return [str(x).strip() for x in (v or []) if str(x).strip()]
 
+        def _m(v):
+            if isinstance(v, dict):
+                return {str(k): str(x) for k, x in v.items()}
+            if isinstance(v, str):
+                return {"engine": v.strip()} if v.strip() else {}
+            if isinstance(v, (list, tuple)):
+                out = {}
+                for i, x in enumerate(v):
+                    if isinstance(x, dict):
+                        out.update({str(k): str(y) for k, y in x.items()})
+                    elif str(x).strip():
+                        out[f"artifact_{i + 1}"] = str(x).strip()
+                return out
+            return {}
+
         panels = [Panel.from_dict(p) for p in (d.get("panels") or []) if isinstance(p, dict)]
         return cls(
             figure_id=str(d.get("figure_id") or d.get("id") or "Fig. 1").strip(),
@@ -345,8 +360,8 @@ class FigureContract:
             backend=str(d.get("backend") or "python").strip().lower(),
             width_mm=_f(d.get("width_mm")), height_mm=_f(d.get("height_mm")),
             journal=str(d.get("journal") or "").strip(),
-            formats=_l(d.get("formats")),
-            engine_artifacts={str(k): str(v) for k, v in (d.get("engine_artifacts") or {}).items()},
+            formats=_l(d.get("formats") or d.get("export_formats")),
+            engine_artifacts=_m(d.get("engine_artifacts")),
             exclusions=[Exclusion.from_dict(e) for e in (d.get("exclusions") or []) if isinstance(e, dict)],
             canonical_names=_l(d.get("canonical_names")),
             closing=str(d.get("closing") or "").strip(),

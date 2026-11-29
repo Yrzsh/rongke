@@ -49,6 +49,7 @@ sys.path.insert(0, str(ROOT))
 # 拆夹具一律走 `_tkit`（挪，不删）—— 理由见它开头那段：本环境按**条目数**
 # 收删除费，而 `rmtree` 一个目录按里面所有条目计价。这里不再 import shutil。
 import _tkit as T                          # noqa: E402
+import rongke.license as _LIC              # noqa: E402
 import rongke.web.server as S              # noqa: E402
 import rongke.memory as M_                    # noqa: E402  定向记忆根目录用
 
@@ -82,6 +83,12 @@ _SCRATCH = ROOT / "runs" / "_regress"
 #    一构造就会 spawn Origin 子进程（背后还挂 COM 实例）。本套件要测的是
 #    产出物接口，它一行都不碰内核 —— 所以把 boot 换掉，而不是让测试去起真装置。
 S.Manager.boot = lambda self: None          # type: ignore[method-assign]
+
+# 隔离测试用授权目录（不碰工作区真实 .license/）
+_TEST_LIC_DIR = Path(tempfile.mkdtemp(prefix="rk_webtest_lic_"))
+_OrigLicense = _LIC.License
+_LIC.License = lambda *a, **kw: _OrigLicense(  # type: ignore[assignment,misc]
+    root=kw.pop("root", _TEST_LIC_DIR))
 
 
 def make_junction(link: Path, target: Path) -> bool:
@@ -1349,6 +1356,12 @@ try:
         T.stash(_d, "webtest-haspdf")
 except Exception as e:                                # noqa: BLE001
     check(f"第 11 节冒出异常：{type(e).__name__}: {e}", False, True)
+finally:
+    _LIC.License = _OrigLicense                        # type: ignore[assignment,misc]
+    try:
+        T.stash(_TEST_LIC_DIR, "webtest-lic")
+    except Exception:                                 # noqa: BLE001
+        pass
 
 print()
 print("═══ 汇总 ═══")

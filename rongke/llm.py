@@ -18,6 +18,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from .config import Provider
+from .vertex import is_google_gemini_base, vertex_chat
 
 
 class LLMError(RuntimeError):
@@ -48,9 +49,10 @@ class ContextOverflow(LLMError):
 # 把一个真·参数错洗成"溢出→降级→重试"，会把 bug 藏进恢复路径里，那是新的静默失败。
 _OVERFLOW_MARKS = (
     "context_length_exceeded", "context length", "maximum context",
-    "input tokens exceeded", "too many tokens", "prompt is too long",
-    "input is too long", "reduce your prompt", "exceeds the model",
-    "context window", "超出上下文", "上下文长度", "长度超",
+    "input tokens exceeded", "input token count exceeds",
+    "exceeds the maximum number of tokens", "too many tokens",
+    "prompt is too long", "input is too long", "reduce your prompt",
+    "exceeds the model", "context window", "超出上下文", "上下文长度", "长度超",
 )
 # 刻意**不收** `max_tokens`：400 里它更常见的意思是"这个参数取值不合法"
 # （`max_tokens must be <= 8192`），那是参数错。把它收进来就等于把真 bug
@@ -320,6 +322,19 @@ class LLM:
         """
         if not self.p.ready:
             raise LLMError(f"LLM 未就绪：{self.p.diagnose()}")
+
+        if is_google_gemini_base(self.p.base_url):
+            temp = (self.default_temperature if temperature is None
+                    else float(temperature))
+            return vertex_chat(
+                self.p,
+                messages,
+                tools=tools,
+                temperature=temp,
+                timeout=self.timeout,
+                max_retries=max_retries,
+                meta=meta,
+            )
 
         payload: dict = {
             "model": self.p.model,

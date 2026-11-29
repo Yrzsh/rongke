@@ -58,10 +58,11 @@ VERDICTS = ("unscreened", "include", "exclude")
 #: 与 `gate.py:_RE_DOCID` 同形的 doc_id / DOI 形状（DOI / kbNNN / hex / 期刊号）。
 #: 不 import gate：那是 84KB 的门禁模块，本资产要坚持零依赖、可单测打穿。
 DOCID_RE = re.compile(
-    r"(?i)(?:10\.\d{4,9}/[^\s,，、;；)）\]】\"']+"
-    r"|\bkb[0-9a-z]{6,}\b"
+    r"(?i:10\.\d{4,9}/[^\s,，、;；。)）\]】\"']+)"
+    r"|(?-i:\bkb(?:[0-9a-f]{6,}|[a-z]{3}\d{3}|_[a-z0-9_]+)\b)"
     r"|\b[0-9a-f]{8,}\b"
-    r"|\b[a-z]{2,}[0-9]{3,}\b)")
+    r"|(?i:\b(?:litkb|pmid|pmcid|pmc|arxiv|cnki|wos|scopus|openalex|doc_?|ref_?)\d{2,}[a-z0-9_-]*\b)"
+)
 
 #: `〔库·doc_id p.N〕` 形态的正文引注锚点；普通 `〔n〕` / `[n]` 编号引注
 #: **不**在这里认 —— 那是编号，不是身份，混进来会把老式稿件全判成孤儿。
@@ -79,7 +80,7 @@ SPEC_GUIDE = (
 
 def empty() -> dict:
     return {"schema": SCHEMA_VERSION, "queries": [], "criteria": [],
-            "entries": []}
+            "entries": [], "outline_frozen": False, "frozen_outline": {}}
 
 
 def _index(state: dict) -> dict[str, dict]:
@@ -88,6 +89,25 @@ def _index(state: dict) -> dict[str, dict]:
 
 def _norm_id(s) -> str:
     return str(s or "").strip().lower()
+
+
+def _norm_doi(s) -> str:
+    """归一化 DOI：去掉 https://doi.org/ 前缀与尾点并转小写，供别名消解。"""
+    t = str(s or "").strip().lower()
+    if not t:
+        return ""
+    t = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", t)
+    return t.rstrip(".")
+
+
+def _lookup_index(state: dict) -> dict[str, dict]:
+    """返回包含 doc_id 主键与归一化 DOI 别名的只读查找表，防止大纲括号 DOI 误判为池外。"""
+    idx = _index(state)
+    for e in state.get("entries", []):
+        nd = _norm_doi(e.get("doi"))
+        if nd and nd not in idx:
+            idx[nd] = e
+    return idx
 
 
 def _result(ok: bool, **kw) -> dict:
@@ -145,6 +165,47 @@ def declare_criteria(state: dict, criteria: list[dict]) -> dict:
                    next="准则变更已有判定全部退回未判，逐篇重判后再进大纲。")
 
 
+def _fmt_authors_val(v) -> str:
+    if isinstance(v, (list, tuple)):
+        return ", ".join(str(x).strip() for x in v if str(x).strip())
+    return str(v or "").strip()
+
+
+_META_FIELDS = ("title", "doi", "year", "authors", "journal", "volume", "issue", "pages", "doc_type")
+
+
+def _fill_entry_meta(ent: dict, src: dict) -> bool:
+    """幂等回填文献条目缺失（或仅截断预览）的元数据，绝不覆盖完整已有值或 screening/cards。"""
+    changed = False
+    for fk in _META_FIELDS:
+        cur = str(ent.get(fk) or "").strip()
+        is_truncated = cur.endswith("...") or cur.endswith("…")
+        if cur and not is_truncated:
+            continue
+        raw = src.get(fk)
+        if fk == "authors" and not raw:
+            raw = src.get("author")
+        elif fk == "journal" and not raw:
+            raw = src.get("venue") or src.get("container_title") or src.get("source_title")
+        elif fk == "issue" and not raw:
+            raw = src.get("number")
+        val = _fmt_authors_val(raw) if fk == "authors" else (
+            raw if (fk == "year" and isinstance(raw, int)) else str(raw or "").strip()
+        )
+        if val in ("", None):
+            continue
+        if is_truncated:
+            val_s = str(val).strip()
+            if val_s.endswith("...") or val_s.endswith("…"):
+                continue
+            cur_stem = cur.rstrip(".…").strip()
+            if len(val_s) < len(cur_stem):
+                continue
+        ent[fk] = val
+        changed = True
+    return changed
+
+
 def record_query(state: dict, q: str, source: str,
                  hits: list[dict]) -> dict:
     """把一次检索的回包入池：按 doc_id/DOI 去重，新条目默认 `unscreened`。
@@ -155,16 +216,20 @@ def record_query(state: dict, q: str, source: str,
     q = str(q or "").strip()
     if not q:
         return _result(False, error="query 为空，不记台账")
-    idx = _index(state)
-    n_new = n_dup = 0
+    idx = _lookup_index(state)
+    n_new = n_dup = n_enriched = 0
     for h in hits or []:
         if not isinstance(h, dict):
             continue
         did = _norm_id(h.get("doc_id") or h.get("doi") or h.get("id"))
         if not did:
             continue
-        if did in idx:
+        ndoi = _norm_doi(h.get("doi"))
+        existing = idx.get(did) or (idx.get(ndoi) if ndoi else None)
+        if existing is not None:
             n_dup += 1
+            if _fill_entry_meta(existing, h):
+                n_enriched += 1
             continue
         e = {
             "doc_id": did,
@@ -178,13 +243,36 @@ def record_query(state: dict, q: str, source: str,
                           "reason": "", "by": ""},
             "cards": [], "chapter": "",
         }
+        _fill_entry_meta(e, h)
         state.setdefault("entries", []).append(e)
         idx[did] = e
+        if ndoi:
+            idx[ndoi] = e
         n_new += 1
     row = {"q": q, "source": str(source or ""),
            "n_returned": len(hits or []), "n_dup": n_dup, "n_new": n_new}
     state.setdefault("queries", []).append(row)
-    return _result(True, **row, pool_size=len(state.get("entries", [])))
+    return _result(True, **row, n_enriched=n_enriched,
+                   pool_size=len(state.get("entries", [])))
+
+
+def enrich_meta(state: dict, records: list[dict]) -> dict:
+    """用 kb_bibtex / verify_citation / fetch_doi 回包的真实元数据回填池内条目。"""
+    idx = _lookup_index(state)
+    n_matched = n_enriched = 0
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        did = _norm_id(rec.get("doc_id") or rec.get("id"))
+        ndoi = _norm_doi(rec.get("doi"))
+        ent = (idx.get(did) if did else None) or (idx.get(ndoi) if ndoi else None)
+        if ent is None:
+            continue
+        n_matched += 1
+        if _fill_entry_meta(ent, rec):
+            n_enriched += 1
+    return _result(True, n_checked=len(records or []),
+                   n_matched=n_matched, n_enriched=n_enriched)
 
 
 def mark_fulltext(state: dict, doc_id: str, text: str) -> dict:
@@ -201,7 +289,9 @@ def mark_fulltext(state: dict, doc_id: str, text: str) -> dict:
 
 
 def note_fulltext(state: dict, doc_id: str, chars: int = 0,
-                  ok: bool = False) -> dict:
+                  ok: bool = False, *, file: str = "",
+                  route: str = "", download_status: str = "",
+                  error: str = "") -> dict:
     """只登记「取全文」这件事的元数据，不持有正文。
 
     给所有权层用：`literature_fetch` / `kb_add` 的回包只有 `ok/chars/file`，
@@ -215,10 +305,138 @@ def note_fulltext(state: dict, doc_id: str, chars: int = 0,
     ft = e.setdefault("fulltext", {"ok": False, "chars": 0, "text": ""})
     had = str(ft.get("text") or "")
     ft["chars"] = max(int(ft.get("chars") or 0), int(chars or 0))
+    has_file = bool(str(file or "").strip())
     ft["ok"] = bool(ok or had.strip() or ft["chars"] > 0)
     ft.setdefault("text", had)
+    if has_file:
+        ft["file"] = str(file).strip()
+    if route:
+        ft["route"] = str(route).strip()
+    if download_status:
+        ft["download_status"] = str(download_status).strip()
+    elif ft["ok"]:
+        ft["download_status"] = "downloaded"
+    elif error:
+        ft["download_status"] = "unavailable"
+    if error:
+        ft["error"] = str(error)[:240]
     return _result(True, doc_id=_norm_id(doc_id), ok_fulltext=ft["ok"],
-                   chars=ft["chars"], has_text=bool(had.strip()))
+                   chars=ft["chars"], has_text=bool(had.strip()),
+                   download_status=ft.get("download_status", ""))
+
+
+def analyze_multimodal(state: dict, doc_id: str, text: str = "",
+                       tables: list | None = None,
+                       figures: list | None = None,
+                       metrics: list | None = None) -> dict:
+    """对文献执行多模态分析并建入池内知识卡（文本+表格+图表+定量指标）。"""
+    from .kb_convert import extract_multimodal_kb
+
+    did = _norm_id(doc_id)
+    e = _index(state).get(did)
+    if e is None:
+        return _result(False, error=f"池里没有 {doc_id}；先 record_query")
+    ft = e.get("fulltext") or {}
+    body = str(text or ft.get("text") or "")
+    if text and not ft.get("text"):
+        mark_fulltext(state, did, body)
+        ft = e.get("fulltext") or {}
+    if not body.strip() and not (tables or figures or metrics):
+        return _result(False, error=f"{did} 没有全文或模态数据，不能凭空建多模态知识库")
+
+    mm = extract_multimodal_kb(
+        body, doc_id=did, title=str(e.get("title") or ""),
+        source_file=str(ft.get("file") or "")) if body.strip() else {
+        "ok": True, "doc_id": did, "title": str(e.get("title") or ""),
+        "format": "structured",
+        "modalities": {"text_sections": [], "tables": [], "figures": [], "metrics": []},
+        "kb_cards": [],
+        "summary": {"n_sections": 0, "n_tables": 0, "n_figures": 0, "n_metrics": 0, "n_cards": 0},
+    }
+    mods = mm["modalities"]
+    if tables:
+        mods["tables"].extend(list(tables))
+    if figures:
+        mods["figures"].extend(list(figures))
+    if metrics:
+        mods["metrics"].extend(list(metrics))
+    e["multimodal_kb"] = {
+        "ok": True,
+        "sections": mods["text_sections"],
+        "tables": mods["tables"],
+        "figures": mods["figures"],
+        "metrics": mods["metrics"],
+        "summary": {
+            "n_sections": len(mods["text_sections"]),
+            "n_tables": len(mods["tables"]),
+            "n_figures": len(mods["figures"]),
+            "n_metrics": len(mods["metrics"]),
+        },
+    }
+    cards = e.setdefault("cards", [])
+    existing = {(c.get("claim"), c.get("quote")) for c in cards}
+    added = 0
+    for c in mm.get("kb_cards", []):
+        key = (c.get("claim"), c.get("quote"))
+        if key not in existing and c.get("claim") and c.get("quote"):
+            cards.append({
+                "doc_id": did,
+                "claim": c["claim"],
+                "page": int(c.get("page") or 1),
+                "quote": c["quote"],
+                "quote_in_fulltext": bool(body and c["quote"] in body),
+                "modality": c.get("modality", "text"),
+                "info_tag": c.get("info_tag", ""),
+            })
+            existing.add(key)
+            added += 1
+    return _result(True, doc_id=did, added_cards=added,
+                   summary=e["multimodal_kb"]["summary"])
+
+
+def freeze_outline(state: dict, chapters: list[dict]) -> dict:
+    """根据知识库敲定并冻结大纲，规定每一章要用到的信息点与文献。"""
+    if not chapters:
+        return _result(False, error="chapters 不能为空，每章必须规定信息点与文献")
+    chapter_map: dict[str, list[str]] = {}
+    specs: list[dict] = []
+    missing_info: list[str] = []
+    for i, ch in enumerate(chapters, 1):
+        cid = str(ch.get("cid") or ch.get("id") or f"ch{i}").strip()
+        title = str(ch.get("title") or cid).strip()
+        req_info = [str(x).strip() for x in (ch.get("required_info") or ch.get("key_points") or []) if str(x).strip()]
+        thesis = str(ch.get("thesis") or ch.get("argument") or "").strip()
+        if not req_info and thesis:
+            req_info = [thesis]
+        if not req_info:
+            missing_info.append(cid)
+        doc_ids = [str(x).strip() for x in (ch.get("doc_ids") or []) if str(x).strip()]
+        chapter_map[cid] = doc_ids
+        specs.append({
+            "cid": cid,
+            "title": title,
+            "thesis": thesis,
+            "required_info": req_info,
+            "doc_ids": [_norm_id(x) for x in doc_ids],
+            "figures": [str(x).strip() for x in (ch.get("figures") or []) if str(x).strip()],
+            "target_chars": int(ch.get("target_chars") or 0),
+        })
+    bind_res = assign_chapters(state, chapter_map)
+    ok = bool(bind_res.get("ok")) and not missing_info
+    if ok:
+        state["outline_frozen"] = True
+        state["frozen_outline"] = {"frozen": True, "chapters": specs}
+    return _result(
+        ok,
+        frozen=bool(ok),
+        chapters=specs,
+        missing_info=missing_info,
+        out_of_pool=bind_res.get("out_of_pool", []),
+        unscreened=bind_res.get("unscreened", []),
+        unread=bind_res.get("unread", []),
+        next=("大纲已冻结：每章信息点、文献与图表规划均已锁定，下一步可先作图再分节写作。"
+              if ok else "补齐每章信息点与已纳入且精读的文献后再冻结大纲。"),
+    )
 
 
 # ── 逐篇判定留痕：判断归人，留痕归工具 ────────────────────────
@@ -298,13 +516,13 @@ def upsert(state: dict, entry: dict) -> dict:
 # ── 章-文献映射：从池敲定大纲的可判定形态 ──────────────────────
 def _classify(state: dict, chapter_map: dict[str, list[str]]):
     """章-文献绑定的**唯一分类口径**：写盘与只读核对共用，不许两处各写一份。"""
-    idx = _index(state)
+    idx = _lookup_index(state)
     out_of_pool, unscreened, unread, accepted = [], [], [], {}
     for ch, ids in (chapter_map or {}).items():
         good = []
         for raw in ids or []:
             did = _norm_id(raw)
-            e = idx.get(did)
+            e = idx.get(did) or idx.get(_norm_doi(raw))
             if e is None:
                 out_of_pool.append({"chapter": ch, "doc_id": did})
                 continue
@@ -419,8 +637,10 @@ def verify(state: dict, outline_text: str = "",
                              "detail": f"{e.get('doc_id')} 精读卡缺 claim/page/quote"})
     # ④ 池 ↔ 大纲（doc_id 必须在池且已纳入）
     if outline_text:
-        for did in set(_norm_id(m) for m in DOCID_RE.findall(outline_text)):
-            e = idx.get(did)
+        lookup_idx = _lookup_index(state)
+        for raw_id in set(_norm_id(m) for m in DOCID_RE.findall(outline_text)):
+            did = raw_id
+            e = lookup_idx.get(did) or lookup_idx.get(_norm_doi(did))
             if e is None:
                 gaps.append({"code": "OUTLINE_OUT_OF_POOL", "where": "outline",
                              "detail": f"大纲引用了池外 {did}"})

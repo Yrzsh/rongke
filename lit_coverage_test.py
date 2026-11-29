@@ -141,14 +141,24 @@ LONG = TaskContract(raw_goal="写一篇中国被毛孢与蝙蝠蛾拟青霉原�
                     needs_writing=True)
 check("C1.1 长综述 ⇒ 认出这是综述", LONG._is_review_like, True)
 check("C1.2 长综述 ⇒ 认出这是长稿", LONG._is_long_review, True)
-check("C1.3 ★ 阶段次序是「补全文 → 定大纲 → 先画图 → 后写」",
-      LONG.stages, ["search", "fulltext", "outline", "figure", "draft"])
+check("C1.3 ★ 阶段次序是「检索 → 取全文 → 多模态精读 → 定大纲 → 先画图 → 写正文 → 润色 → 核验 → 模拟审稿」",
+      LONG.stages, ["search", "fulltext", "read", "outline", "figure", "draft", "polish", "verify", "review"])
 check("C1.4 ★ figure 必须在 draft 之前（先图后文）",
       LONG.stages.index("figure") < LONG.stages.index("draft"), True)
 check("C1.5 ★ outline 必须在 figure 之前（先冻结结构）",
       LONG.stages.index("outline") < LONG.stages.index("figure"), True)
+check("C1.5b ★ verify 必须在 draft/polish 之后、review 之前",
+      LONG.stages.index("polish") < LONG.stages.index("verify") < LONG.stages.index("review"), True)
 check("C1.6 综述默认要文献库", LONG.needs_kb, True)
 check("C1.7 综述默认要图", LONG.needs_figure, True)
+
+LONG_SHORTWORD = TaskContract(raw_goal="帮我写一篇综述，内容是中国被毛孢育种进展", needs_writing=True)
+check("C1.8 ★ 仅说「综述」也补齐 search 与 read 阶段",
+      "search" in LONG_SHORTWORD.stages and "read" in LONG_SHORTWORD.stages, True)
+
+NEG_SEARCH_REVIEW = TaskContract(raw_goal="写一篇文献综述，不需要检索文献", needs_writing=True)
+check("C1.9 ★ 明确否定检索的综述不强制推 search 阶段",
+      "search" in NEG_SEARCH_REVIEW.stages, False)
 
 # 开工动作文本：四段都得在，且次序对
 _p = LONG.to_prompt()

@@ -33,8 +33,8 @@ VOICE = """【中文期刊综述 · 稿件体例（常驻插件 · 稿件台）�
 6. **参考文献表是给审稿人看的**：不写「以下 N 条取自本地文献库」这类过程说明，
    不在条目末尾留〔库·kb…〕等内部标注，不写检索日志；DOI 只在核验一致时填。
 7. 检索范围、DOI 核验说明等过程材料另放附录文件或文末「附录」，不与正文各章同级。
-8. 写完调 `manuscript_check` 看体例报告；要落盘用 `manuscript_fix` 做确定性规范化，
-   用 `manuscript_desk` 生成稿件台视图。这三者只给信息，不是交付门。
+8. 写完调 `manuscript_check` 看体例报告；写改、规整落盘与稿件台刷新统一走 `paper_studio`。
+   以上工具只给信息，不是交付门。
 """
 
 #: 与 reader.js:deskTocOf 同一套标题识别（本项目稿件台的唯一读法）。
@@ -45,13 +45,223 @@ _RE_CN_NUM = re.compile(r"^[一二三四五六七八九十]{1,3}\s*[、.．]\s*\
 _RE_MULTI_NUM = re.compile(r"^(\d+(?:\.\d+){1,4})[\s、.．]")
 _RE_PLAIN_NUM = re.compile(r"^\d{1,3}\s*[、.．]\s*\S")
 
-_RE_CHAPTER = re.compile(r"^\s{0,3}(#{2,4})\s+(\d+)\s*[、.．]?\s*(\S.*)$")
+_RE_CHAPTER = re.compile(r"^\s{0,3}(##)\s+(\d+)(?!\.\d)\s*[、.．]?\s*(\S.*)$")
 _RE_CITE = re.compile(r"[〔\[]\s*(\d+)\s*[〕\]]")
-_RE_REF_ENTRY = re.compile(r"^\s*[\[〔]\s*(\d+)\s*[\]〕]\s+\S", re.M)
-_RE_INTERNAL_DOCID = re.compile(r"\s*〔库·[A-Za-z0-9_.-]+〕\s*$")
+_RE_CITE_GROUP = re.compile(
+    r"[\[［〔【]\s*(\d{1,3}(?:\s*[-–—－,，、～~至]\s*\d{1,3})*)\s*[\]］〕】]"
+)
+
+
+def _extract_cite_nums(text: str) -> list[int]:
+    """提取正文引注编号，支持 [1]、[18,19]、[18-20]、【18，19】、〔18〕 等组合形式。"""
+    out: list[int] = []
+    for m in _RE_CITE_GROUP.finditer(str(text or "")):
+        # 跳过 markdown 链接 [1](url)
+        if m.end() < len(text) and text[m.end():m.end() + 1] == "(":
+            continue
+        for part in re.split(r"[,，、]", m.group(1)):
+            part = part.strip()
+            if not part:
+                continue
+            rng = re.split(r"[-–—－～~至]", part)
+            if len(rng) == 2 and rng[0].strip().isdigit() and rng[1].strip().isdigit():
+                a, b = int(rng[0].strip()), int(rng[1].strip())
+                if 0 < a <= b <= 999 and b - a <= 50:
+                    out.extend(range(a, b + 1))
+                else:
+                    out.extend(x for x in (a, b) if 0 < x <= 999)
+            elif part.isdigit() and 0 < int(part) <= 999:
+                out.append(int(part))
+    return out
+
+
+_RE_CAPTION_LINE = re.compile(
+    r"^\s*(?:#{1,4}\s*)?(\*\*)?(表|图)\s*(\d+)\s*([　:：.．、]?)(.*)$"
+)
+_RE_BODY_PROSE_AFTER_FIG = re.compile(
+    r"^(?:把|是|中|里|的|在|将|被|已|可|能|与|和|对|比|较|显|表|说|给|汇|列|呈|展|反|提|指|证|将|用)"
+)
+
+
+def _extract_captions(text: str) -> list[tuple[str, int]]:
+    """识别图表题注行，排除「图 1 把这四项变化……」这类以图号开头的正文叙述句。"""
+    out: list[tuple[str, int]] = []
+    for ln in str(text or "").splitlines():
+        m = _RE_CAPTION_LINE.match(ln)
+        if not m:
+            continue
+        bold, kind, num, sep, rest = m.group(1), m.group(2), int(m.group(3)), m.group(4), m.group(5).strip()
+        # 显式题注特征：全角空格/冒号/点/顿号分隔、或整行加粗/标题格式
+        has_explicit_sep = bool(sep or bold or ln.lstrip().startswith("#"))
+        if not has_explicit_sep:
+            if not rest:
+                continue
+            if _RE_BODY_PROSE_AFTER_FIG.match(rest):
+                continue
+            if len(rest) > 70 and rest.endswith("。"):
+                continue
+        out.append((kind, num))
+    return out
+_RE_REF_ENTRY = re.compile(r"^[ \t]*(?:[\[［〔]\s*(\d+)\s*[\]］〕]\s*|(\d{1,3})\s*[.)）、]\s+(?!\d))\S", re.M)
+_RE_INTERNAL_DOCID = re.compile(
+    r"[ \t]*(?:"
+    r"〔(?:本)?库[·\s]*[A-Za-z0-9_.\-]+(?:\s+p\.?\s*[\d,\-–\s]+)?〕"
+    r"|[（(](?:本机|本地)?库(?:内条目)?[·\s:：]*kb[0-9a-z]+(?:[,，\s]*p\.?\s*[\d,\-–\s]+)?[)）]"
+    r"|[（(]?\bdoc_id\s*[:：]\s*kb[0-9a-z]+\b[)）]?"
+    r"|[\[〔]kb[0-9a-z]{6,}[\]〕]"
+    r")[ \t]*[。.]?",
+    re.I,
+)
 _RE_PROCESS_NOTE = re.compile(
-    r"^\s*说明[:：].{0,40}(?:文献库|litkb|核验|检索).*$\n?", re.M | re.I)
+    r"^[ \t]*(?:"
+    r"说明[:：].{0,60}(?:文献库|litkb|核验|检索|doc_id)"
+    r"|>[ \t]*[^\n]*(?:首次出现顺序|doc_id|litkb|verify_citation|kb_bibtex|kb_read|核验|文献库|本地库)"
+    r"|(?:本综述|全部\s*\d+\s*条|每条均附).{0,60}(?:参考文献表|doc_id|kb_bibtex|kb_read|verify_citation|litkb)"
+    r")[ \t]*[^\n]*$\n?",
+    re.M | re.I,
+)
+_RE_REFS_HEAD = re.compile(
+    r"^([ \t]{0,3}#{1,4}[ \t]*参考文献)[ \t]*(?:[（(][^）)\n]{1,80}[）)])?[ \t]*$",
+    re.M,
+)
 _RE_ZERO_HEAD = re.compile(r"^(\s{0,3}#{2,4}\s+)0\s*(引言|绪论|前言|导言)\s*$", re.M)
+_RE_REF_LETTER_SUFFIX = re.compile(r"[\[［〔]\s*(\d{1,3})([a-z])\s*[\]］〕]")
+_DEGENERATE_MARKERS = re.compile(
+    r"退化行|退化_fix|退化退化|Word Extract|_file_keys\s*=|\bdegenerate\b",
+    re.I,
+)
+_REF_NON_NAME_SUFFIX = frozenset({
+    "研究", "分析", "综述", "进展", "育种", "方法", "应用", "初探", "培养",
+    "制备", "筛选", "鉴定", "调控", "比较", "概述", "技术", "表达", "优化",
+    "选育", "实验", "策略", "机制", "现状", "概况", "问题", "探讨", "影响",
+    "作用", "特征", "规律", "评价", "测定", "动态", "模型", "体系", "系统",
+})
+
+
+def _ref_block(text: str) -> tuple[list[str], int | None]:
+    """定位参考文献表正文行区间，复用 `check()` 的同一套边界判定。"""
+    lines = str(text or "").splitlines()
+    ref_at = next((i for i, l in enumerate(lines) if _RE_REFS_HEAD.match(l)), None)
+    if ref_at is None:
+        return [], None
+    after_refs = lines[ref_at + 1:]
+    next_sec = next(
+        (idx for idx, l in enumerate(after_refs)
+         if re.match(r"^\s{0,3}#{1,4}\s+\S", l)),
+        len(after_refs),
+    )
+    return after_refs[:next_sec], ref_at
+
+
+def detect_degenerate_refs(text: str) -> list[str]:
+    """参考文献表**坏文本**检测：不是「格式不规范」，是编辑反复失控产生的乱码。
+
+    三类已实测出现过的退化特征：
+      1. 同一条目编号上堆叠字母后缀（如 [33a]…[33z]）—— `edit_file` 对参考文献表
+         反复自我修复时，模型把失败重试当成了"新条目"接着编号。
+      2. 条目文本里混入「退化行/退化_fix/Word Extract」等自我标注词或代码残片——
+         这些词不在本仓源码里，是模型在生成过程中自行吐出、又被当正文落盘的。
+      3. 条目区域出现连续多行完全重复——同样是自我修复死循环的痕迹。
+    命中任意一条即视为**不可交付**：这不是体例问题，是文献表已经不是人类语言。
+    """
+    ref_lines, ref_at = _ref_block(text)
+    if ref_at is None:
+        return []
+    ref_text = "\n".join(ref_lines)
+    issues: list[str] = []
+
+    letter_suffixes: dict[str, set[str]] = {}
+    for m in _RE_REF_LETTER_SUFFIX.finditer(ref_text):
+        letter_suffixes.setdefault(m.group(1), set()).add(m.group(2))
+    bad_bases = sorted(b for b, s in letter_suffixes.items() if len(s) >= 3)
+    if bad_bases:
+        issues.append(
+            f"参考文献条目 {bad_bases} 出现字母后缀堆叠（如 [{bad_bases[0]}a]…[{bad_bases[0]}z]），"
+            "这是编辑反复失控产生的退化文本，不是正常编号，必须删除重写。")
+
+    if _DEGENERATE_MARKERS.search(ref_text):
+        issues.append(
+            "参考文献表混入了「退化行/退化_fix/Word Extract」等自我标注词或代码残片，"
+            "不是真实文献条目，必须删除重写。")
+
+    prev = None
+    run = 0
+    max_run = 0
+    for ln in ref_text.split("\n"):
+        s = ln.strip()
+        if s and s == prev:
+            run += 1
+            max_run = max(max_run, run)
+        else:
+            run = 0
+        prev = s
+    if max_run >= 3:
+        issues.append(
+            f"参考文献表中有连续 {max_run + 1} 行完全重复，是生成退化导致的乱码，必须删除重写。")
+
+    return issues
+
+
+_RE_SUSPECT_GENERIC_AUTHOR = re.compile(
+    r"^\s*[\[［〔]\s*(\d+)\s*[\]］〕]\s*"
+    r"((?:Zhang|Wang|Li|Liu|Chen|Hu|Yang|Wu|Zhao|Zhou|Sun|Xu|Ma|Guo|He|Lin|Huang)\s+[A-Z],\s*et al\.?)"
+    r"(.*)$"
+)
+_RE_ANONYMOUS_REF = re.compile(r"^\s*[\[［〔]\s*(\d+)\s*[\]］〕]\s*佚名\s*[.。]")
+_RE_EN_REF_LINE = re.compile(r"^\s*[\[［〔]\s*(\d+)\s*[\]］〕]\s*[A-Z][A-Za-z\-]+")
+
+
+def detect_suspect_authors(text: str) -> dict:
+    """检测参考文献表中的批量通用单字母占位假作者（如 `Wang Y, et al.`）与集中匿名条目。"""
+    ref_lines, ref_at = _ref_block(text)
+    if ref_at is None:
+        return {}
+    en_total = 0
+    suspect_nums: list[int] = []
+    generic_all_nums: list[int] = []
+    anonymous_nums: list[int] = []
+    samples: list[str] = []
+    for ln in ref_lines:
+        s = ln.strip()
+        if not s:
+            continue
+        ma = _RE_ANONYMOUS_REF.match(s)
+        if ma:
+            anonymous_nums.append(int(ma.group(1)))
+        if _RE_EN_REF_LINE.match(s):
+            en_total += 1
+        mg = _RE_SUSPECT_GENERIC_AUTHOR.match(s)
+        if mg:
+            num = int(mg.group(1))
+            rest = mg.group(3) or ""
+            generic_all_nums.append(num)
+            has_doi = bool(re.search(r"\b10\.\d{4,9}/", rest))
+            has_vol_pages = bool(re.search(r",\s*(?:19|20)\d{2}\s*[,;:]\s*\d+", rest))
+            if not has_doi and not has_vol_pages:
+                suspect_nums.append(num)
+                if len(samples) < 5:
+                    samples.append(f"[{num}] {mg.group(2)}")
+    ratio_all = (len(generic_all_nums) / en_total) if en_total else 0.0
+    if len(generic_all_nums) >= 4 and ratio_all >= 0.25:
+        flagged = sorted(set(suspect_nums) | set(generic_all_nums))
+    elif len(suspect_nums) >= 4:
+        flagged = suspect_nums
+    else:
+        flagged = []
+    if not flagged:
+        return {}
+    return {
+        "suspect_nums": flagged,
+        "anonymous_nums": anonymous_nums,
+        "en_total": en_total,
+        "samples": samples,
+        "message": (
+            f"参考文献表检出 {len(flagged)} 条批量通用单字母占位作者"
+            f"（如 {'、'.join(samples[:4]) or f'[{flagged[0]}]'}，缺真实第二/三作者及期刊卷期/DOI），"
+            "疑似模型凭记忆编造；请调 `kb_bibtex`（已自动剥离摘要）或 `verify_citation(dois=...)` "
+            "或 `kb_read(page_from=1, page_to=1)` 回填真实作者，严禁编造 Zhang Y / Wang Y 等占位姓名。"
+        ),
+    }
 
 
 def toc_of(line: str):
@@ -115,7 +325,7 @@ def check(text: str) -> dict:
     if not re.search(r"^\s*(?:\*\*)?关键词(?:\*\*)?\s*[:：]", t, re.M):
         add("MISSING_KEYWORDS", "soft", 0, "缺「关键词：」")
 
-    heads = [c for c in chapters if c["level"] >= 2]
+    heads = [c for c in chapters if c["level"] == 2]
     nums = [int(m.group(2)) for c in heads
             for m in [_RE_CHAPTER.match(lines[c["line"] - 1])] if m]
     if nums:
@@ -129,24 +339,52 @@ def check(text: str) -> dict:
                 f"标题层级从 {chapters[i-1]['level']} 跳到 {chapters[i]['level']}")
 
     ref_at = next((i for i, l in enumerate(lines)
-                   if re.match(r"^\s*#{1,4}\s*参考文献\s*$", l)), None)
+                   if _RE_REFS_HEAD.match(l)), None)
     if ref_at is None:
         add("MISSING_REFS", "hard", 0, "缺「## 参考文献」表")
         ref_text = ""
     else:
-        ref_text = "\n".join(lines[ref_at + 1:])
+        after_refs = lines[ref_at + 1:]
+        next_sec = next(
+            (idx for idx, l in enumerate(after_refs)
+             if re.match(r"^\s{0,3}#{1,4}\s+\S", l)),
+            len(after_refs),
+        )
+        ref_lines = after_refs[:next_sec]
+        ref_text = "\n".join(ref_lines)
         if _RE_PROCESS_NOTE.search(ref_text):
             add("PROCESS_NOTE_IN_REFS", "hard", ref_at + 1,
                 "参考文献表里混入了「说明：…文献库/核验」过程说明，不该给审稿人看")
-        if "〔库·" in ref_text:
+        if _RE_INTERNAL_DOCID.search(ref_text):
             add("INTERNAL_DOCID", "hard", ref_at + 1,
-                "文献条目末尾带〔库·kb…〕内部标注，投稿前应去掉")
-        entries = [int(x) for x in _RE_REF_ENTRY.findall(ref_text)]
+                "文献条目混入〔库·kb…〕/ doc_id 等内部标注，投稿前应去掉")
+        for _msg in detect_degenerate_refs(t):
+            add("DEGENERATE_REFS", "hard", ref_at + 1, _msg)
+        _susp = detect_suspect_authors(t)
+        if _susp:
+            add("SUSPECT_FABRICATED_AUTHORS", "hard", ref_at + 1, _susp["message"])
+        entries = [
+            int(m.group(1) or m.group(2))
+            for m in _RE_REF_ENTRY.finditer(ref_text)
+        ]
         if entries and entries != list(range(1, len(entries) + 1)):
             add("REF_NUMBER", "hard", ref_at + 1,
                 f"参考文献表编号不连续：{entries[:12]}…")
+        bad_fmt = 0
+        for ln in ref_lines:
+            s_ln = ln.strip()
+            if not s_ln or not _RE_REF_ENTRY.match(s_ln):
+                continue
+            if (re.match(r"^\s*(?:\d+[.)）、]|[［〔]\d+[］〕])", s_ln)
+                    or "．" in s_ln
+                    or re.search(r"^[\[［〔]\s*\d+\s*[\]］〕]\s*[^.]{1,40}[、，][^.]*\.\s+", s_ln)
+                    or re.search(r"DOI:\s*10\.\S+\.$", s_ln, re.I)):
+                bad_fmt += 1
+        if bad_fmt:
+            add("REF_FORMAT", "soft", ref_at + 1,
+                f"参考文献表中有 {bad_fmt} 条未统一为 GB/T 7714 格式（如 [n] 编号、半角标点、作者分隔或 DOI 尾点）")
         body_text = "\n".join(lines[:ref_at])
-        used = [int(x) for x in _RE_CITE.findall(body_text)]
+        used = _extract_cite_nums(body_text)
         uniq = sorted(set(used))
         if entries:
             out_of_range = [n for n in uniq if n > len(entries)]
@@ -159,9 +397,9 @@ def check(text: str) -> dict:
             if unused:
                 add("UNUSED_REF", "soft", 0, f"文献表里正文未引用：{unused[:8]}…")
 
-    cap_tables = re.findall(r"^\s*(?:\*\*)?(表|图)\s*(\d+)\s*[　\s]", t, re.M)
-    for kind, group in (("表", [int(n) for k, n in cap_tables if k == "表"]),
-                        ("图", [int(n) for k, n in cap_tables if k == "图"])):
+    cap_tables = _extract_captions(t)
+    for kind, group in (("表", [n for k, n in cap_tables if k == "表"]),
+                        ("图", [n for k, n in cap_tables if k == "图"])):
         if group and group != list(range(1, len(group) + 1)):
             add("CAPTION_NUMBER", "soft", 0, f"{kind}题注编号不连续：{group}")
     if re.search(r"^\s*\*\*(?:表|图)\s*\d+", t, re.M):
@@ -171,13 +409,163 @@ def check(text: str) -> dict:
         "issues": issues,
         "chapters": chapters,
         "metrics": _lint_metrics(t),
-        "citation_numbers": sorted(set(int(x) for x in _RE_CITE.findall(t))),
+        "citation_numbers": sorted(set(_extract_cite_nums(t))),
         "ref_entries": len(_RE_REF_ENTRY.findall(ref_text)),
         "captions": {"table": sum(1 for k, _ in cap_tables if k == "表"),
                      "figure": sum(1 for k, _ in cap_tables if k == "图")},
         "hard": sum(1 for x in issues if x["level"] == "hard"),
         "soft": sum(1 for x in issues if x["level"] == "soft"),
     }
+
+
+def _format_en_author(raw_name: str) -> str:
+    """将 BibTeX 常见 'Li-Qun Jin' 或已规范的 'Jin L Q' 统一成 GB/T 7714 英文姓名。"""
+    s = re.sub(r"\s+", " ", str(raw_name or "").strip().strip(".,;"))
+    if not s:
+        return ""
+    if "," in s:
+        # "Jin, Li-Qun" or "Jin, L. Q."
+        parts = [p.strip() for p in s.split(",", 1)]
+        surname = parts[0]
+        given = parts[1] if len(parts) > 1 else ""
+        inits = " ".join(
+            re.sub(r"[^A-Za-z]", "", tk)[0].upper()
+            for tk in re.split(r"[\s\-]+", given) if re.sub(r"[^A-Za-z]", "", tk)
+        )
+        return f"{surname} {inits}".strip()
+    tokens = s.split()
+    if len(tokens) >= 2 and all(len(re.sub(r"[^A-Za-z]", "", t)) <= 2 and t.replace(".", "").isupper() for t in tokens[1:]):
+        inits = " ".join(t.replace(".", "").upper() for t in tokens[1:])
+        return f"{tokens[0]} {inits}".strip()
+    if len(tokens) >= 2 and "-" not in tokens[-1]:
+        surname = tokens[-1]
+        inits = " ".join(
+            re.sub(r"[^A-Za-z]", "", tk)[0].upper()
+            for part in tokens[:-1] for tk in re.split(r"[\-]+", part)
+            if re.sub(r"[^A-Za-z]", "", tk)
+        )
+        return f"{surname} {inits}".strip() if inits else s
+    return s
+
+
+def _normalize_authors(raw: str) -> str:
+    """按 GB/T 7714-2015 统一作者分隔（, ）与 3 人截断（, 等 / , et al）。"""
+    s = str(raw or "").strip().rstrip(".。")
+    if not s:
+        return ""
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", s))
+    had_etc = bool(re.search(r"(?:^|[,，、\s]|(?<=[\u4e00-\u9fff]))(?:等|et\s+al\.?)$", s, re.I))
+    s_clean = re.sub(r"[,，、\s]*(?:等|et\s+al\.?)\s*$", "", s, flags=re.I).strip()
+    if " and " in s_clean.lower() and not has_cjk:
+        parts = [p.strip() for p in re.split(r"\s+and\s+", s_clean, flags=re.I) if p.strip()]
+        norm_parts = [_format_en_author(p) for p in parts if p]
+    else:
+        s_clean = s_clean.replace("、", ",").replace("，", ",").replace("；", ",").replace(";", ",")
+        # "李敏 沈佳" 或单个逗号串
+        if "," not in s_clean and re.fullmatch(r"[\u4e00-\u9fff]{2,4}(?:\s+[\u4e00-\u9fff]{2,4})+", s_clean):
+            parts = s_clean.split()
+        else:
+            parts = [p.strip() for p in s_clean.split(",") if p.strip()]
+        norm_parts = [p if has_cjk else _format_en_author(p) for p in parts if p]
+    if not norm_parts:
+        return ""
+    truncated = len(norm_parts) > 3 or had_etc
+    kept = norm_parts[:3]
+    out = ", ".join(kept)
+    if truncated:
+        out += ", 等" if has_cjk else ", et al"
+    return out
+
+
+def normalize_ref_entry(body: str) -> str:
+    """把单条参考文献正文（不含 [n] 前缀）规范为 GB/T 7714-2015 形态（幂等）。"""
+    t = str(body or "").strip()
+    if not t:
+        return ""
+    t = html.unescape(t)
+    t = re.sub(r"</?(?:i|em|b|strong|sub|sup|jats:[a-z]+)\b[^>]*>", "", t, flags=re.I)
+    t = _RE_INTERNAL_DOCID.sub("", t).strip()
+    # 剥除残余结尾句点/空括号
+    t = re.sub(r"[（(]\s*[)）]", "", t).strip()
+
+    # 抽离 DOI，避免内部点号受标点替换影响（支持 Elsevier PII 中成对括号如 (00)00100-9）
+    doi_str = ""
+    m_doi = re.search(
+        r"(?:(?:\bdoi\s*[:：]\s*)?https?://(?:dx\.)?doi\.org/|\bdoi\s*[:：]\s*)"
+        r"(10\.\d{4,9}/(?:[^\s,，;；()（）\]】]|\([^\s()]*\))+)",
+        t, re.I,
+    )
+    if m_doi:
+        doi_str = m_doi.group(1).rstrip(".,;；。)")
+        t = (t[:m_doi.start()] + " " + t[m_doi.end():]).strip()
+
+    # 统一条目内部标点为半角 + 标准空格
+    t = re.sub(r"\s*．\s*", ". ", t)
+    t = re.sub(r"\s*，\s*", ", ", t)
+    t = re.sub(r"\s*：\s*", ": ", t)
+    t = re.sub(r"\s*。\s*", ". ", t)
+    t = re.sub(r"\s*\.\s*,\s*", ". ", t)
+    t = re.sub(r"\s*[\[［](J|D|M|C|P|R|S|EB/OL)[\]］]", r"[\1]", t, flags=re.I)
+    t = re.sub(r"\[(J|D|M|C|P|R|S|EB/OL)\]\s*\.\s*\.+", r"[\1].", t, flags=re.I)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+
+    # 检查是否存在「题名 + 空格 + 中文作者名」粘连（典型于 litkb 题录）
+    m_first_dot = re.match(r"^([^.\[\]]+?)\.\s+(.+)$", t)
+    prefix_looks_like_title_with_author = bool(
+        m_first_dot
+        and len(m_first_dot.group(1).strip()) >= 12
+        and "," not in m_first_dot.group(1)
+        and " and " not in m_first_dot.group(1).lower()
+        and re.search(r"\s+[\u4e00-\u9fff]{2,4}$", m_first_dot.group(1).strip())
+    )
+    has_prefix_author = bool(
+        m_first_dot
+        and len(m_first_dot.group(1).strip()) <= 80
+        and not prefix_looks_like_title_with_author
+        and re.match(r"^[A-Za-z\u4e00-\u9fff*「\"“]", m_first_dot.group(2))
+    )
+    if not has_prefix_author:
+        m_tail_auth = re.match(
+            r"^(.{6,}?)\s+([\u4e00-\u9fff]{2,4})"
+            r"(\[(?:J|D|M|C|P|R)\])?((?:\.\s*|\s*,\s*).*)?$",
+            t,
+        )
+        if m_tail_auth:
+            title_head, cand_auth = m_tail_auth.group(1).strip(), m_tail_auth.group(2)
+            tail_tag = m_tail_auth.group(3) or ""
+            rest_tail = (m_tail_auth.group(4) or "").strip()
+            if cand_auth[-2:] not in _REF_NON_NAME_SUFFIX and not re.search(r"[（(]\d+$", title_head):
+                if "学位论文" in rest_tail or "硕士" in rest_tail or "博士" in rest_tail or "大学" in rest_tail:
+                    tail_tag = tail_tag or "[D]"
+                if rest_tail.startswith(","):
+                    rest_tail = ". " + rest_tail[1:].lstrip()
+                t = f"{cand_auth}. {title_head}{tail_tag}{rest_tail}"
+
+    # 学位论文修正：含「学位论文」但标成 [J] 或缺 [D]
+    if ("学位论文" in t or "硕士论文" in t or "博士论文" in t) and "[D]" not in t:
+        if "[J]" in t:
+            t = t.replace("[J]", "[D]", 1)
+        else:
+            t = re.sub(r"\.\s+([^\.]*(?:大学|学院|研究院)[^\.]*?(?:硕士|博士)?学位论文)", r"[D]. \1", t, count=1)
+
+    # 悬空 [J]（无期刊名直接接年份）清理
+    t = re.sub(r"\[J\]\.\s*(?=(?:19|20)\d{2}\b)", ". ", t)
+
+    # 规范化前导作者段
+    m_head = re.match(r"^([^.\[\]]{2,100}?)\.\s+(.+)$", t)
+    if m_head:
+        auth_part, rest_part = m_head.group(1), m_head.group(2)
+        if not any(w in auth_part for w in ("研究", "进展", "分析", "综述", "制备", "育种", "Characterization", "Genome", "Isolation", "Enhancement")):
+            norm_a = _normalize_authors(auth_part)
+            if norm_a:
+                t = f"{norm_a}. {rest_part}"
+
+    t = re.sub(r"\.{2,}", ".", t).strip()
+    if t and not t.endswith((".", "!", "?")):
+        t += "."
+    if doi_str:
+        t = f"{t} DOI: {doi_str}"
+    return t
 
 
 def normalize(text: str) -> tuple[str, list[str]]:
@@ -197,33 +585,108 @@ def normalize(text: str) -> tuple[str, list[str]]:
             t = new
             changes.append(f"{label} ×{n}")
 
-    # ① 用户点名的「引言前面不用写零」
+    # ① 用户点名的「引言前面不用写零」以及「引言不用编 1 号」
     sub(_RE_ZERO_HEAD, lambda m: f"{m.group(1)}{m.group(2)}", "引言去零号", re.M)
-    # ② 摘要/关键词去掉粗体包裹与多余空格
+    sub(r"^([ \t]{0,3}#{1,4}[ \t]+)1(?:[ \t、.．]+)(引言|绪论|前言|导言)([ \t]*)$",
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}", "引言去一号", re.M)
+    # ①b 正文章号若恰好从 2 起连续（[2, 3, ..., k]，常见于把「1 引言」改为不编号「引言」后），顺移归 1 并联动三级/四级子节
+    _ref_head_m = re.search(r"^[ \t]{0,3}#{1,4}[ \t]*参考文献(?=[ \t（(\r\n]|$)", t, re.M)
+    _body_end = _ref_head_m.start() if _ref_head_m else len(t)
+    _body_txt = t[:_body_end]
+    _lvl2_nums = [int(m.group(2)) for ln in _body_txt.splitlines() for m in [_RE_CHAPTER.match(ln)] if m]
+    if _lvl2_nums and _lvl2_nums == list(range(2, len(_lvl2_nums) + 2)):
+        _max_shift = _lvl2_nums[-1]
+        _shifted_lines: list[str] = []
+        _shift_cnt = 0
+        for _ln in _body_txt.splitlines(keepends=True):
+            _m2 = re.match(r"^([ \t]{0,3}##[ \t]+)(\d+)(?!\.\d)([ \t、.．]*\S.*)$", _ln)
+            if _m2 and 2 <= int(_m2.group(2)) <= _max_shift:
+                _new_n = int(_m2.group(2)) - 1
+                _shifted_lines.append(f"{_m2.group(1)}{_new_n}{_m2.group(3)}" + ("\n" if _ln.endswith("\n") and not _m2.group(3).endswith("\n") else ""))
+                _shift_cnt += 1
+                continue
+            _m3 = re.match(r"^([ \t]{0,3}#{3,4}[ \t]+)(\d+)(\.\d+.*)$", _ln)
+            if _m3 and 2 <= int(_m3.group(2)) <= _max_shift:
+                _new_n = int(_m3.group(2)) - 1
+                _shifted_lines.append(f"{_m3.group(1)}{_new_n}{_m3.group(3)}" + ("\n" if _ln.endswith("\n") and not _m3.group(3).endswith("\n") else ""))
+                _shift_cnt += 1
+                continue
+            _shifted_lines.append(_ln)
+        if _shift_cnt:
+            t = "".join(_shifted_lines) + t[_body_end:]
+            changes.append(f"正文章号顺移归 1 ×{_shift_cnt}")
+    # ② 摘要/关键词：去掉粗体包裹与多余空格，并将独立标题「## 摘要\n正文」折叠为「摘要：正文」
     sub(r"^\s*\*\*(摘要|关键词)\*\*\s*[:：]\s*", lambda m: f"{m.group(1)}：",
         "前置字段统一", re.M)
-    # ③ 参考文献表内混入的过程说明（只在文献表之后生效）
-    idx = next((m.start() for m in re.finditer(r"^\s*#{1,4}\s*参考文献\s*$",
-                                               t, re.M)), None)
+    sub(r"^[ \t]{0,3}#{2,4}[ \t]*(摘要|关键词)[ \t]*\n+([^\n#][^\n]*)",
+        lambda m: f"{m.group(1)}：{m.group(2).strip()}",
+        "标题式摘要/关键词转前置字段", re.M)
+    # ②b 正文中文方头括号数字引注 【18，19】 统一规范为 [18, 19]（避免上标失效与风格混用）
+    def _norm_cn_cite(m: re.Match) -> str:
+        inner = re.sub(r"\s*[，、；;]\s*", ", ", m.group(1).strip())
+        inner = re.sub(r"\s*[–—－～~至]\s*", "-", inner)
+        return f"[{inner}]"
+    sub(r"【\s*(\d{1,3}(?:\s*[,，、；;\-–—－～~至]\s*\d{1,3})*)\s*】", _norm_cn_cite,
+        "方头括号引注规范化")
+    # ③ 参考文献表标题 + 过程说明 + 条目内部标注 + GB/T 7714 格式规范化（只在文献表区块内）
+    idx = next(
+        (m.start() for m in re.finditer(r"^[ \t]{0,3}#{1,4}[ \t]*参考文献(?=[ \t（(\r\n]|$)", t, re.M)),
+        None,
+    )
     if idx is not None:
-        head, tail = t[:idx], t[idx:]
-        new_tail, n = _RE_PROCESS_NOTE.subn("", tail)
-        if n:
-            t = head + new_tail
-            changes.append(f"移除文献表过程说明 ×{n}")
-    # ④ 文献条目末尾的内部库标注
-    lines = t.splitlines(keepends=True)
-    out, n = [], 0
-    for line in lines:
-        new, k = _RE_INTERNAL_DOCID.subn("", line.rstrip("\r\n"))
-        if k:
-            n += k
-            out.append(new + ("\n" if line.endswith("\n") else ""))
-        else:
-            out.append(line)
-    if n:
-        t = "".join(out)
-        changes.append(f"移除文献条目内部标注 ×{n}")
+        head, raw_tail = t[:idx], t[idx:]
+        tail_lines = raw_tail.splitlines(keepends=True)
+        # 仅作用于参考文献块本身，遇到后续 ## 致谢 / ## 附录 / ## 备检材料 即停
+        end_i = len(tail_lines)
+        for li in range(1, len(tail_lines)):
+            if re.match(r"^[ \t]{0,3}#{1,4}[ \t]+\S", tail_lines[li]):
+                end_i = li
+                break
+        ref_sec = "".join(tail_lines[:end_i])
+        post_sec = "".join(tail_lines[end_i:])
+
+        ref_sec, n_hd = _RE_REFS_HEAD.subn(r"\1", ref_sec)
+        if n_hd and ref_sec != "".join(tail_lines[:end_i]):
+            changes.append("参考文献标题去过程备注 ×1")
+        ref_sec, n_pn = _RE_PROCESS_NOTE.subn("", ref_sec)
+        if n_pn:
+            changes.append(f"移除文献表过程说明 ×{n_pn}")
+
+        out_ref: list[str] = []
+        n_docid = 0
+        n_gbt = 0
+        seq_fallback = 0
+        for line in ref_sec.splitlines(keepends=True):
+            nl = "\n" if line.endswith("\n") else ""
+            raw_ln = line.rstrip("\r\n")
+            if _RE_INTERNAL_DOCID.search(raw_ln):
+                n_docid += 1
+            m_ent = re.match(r"^[ \t]*(?:[\[［〔]\s*(\d+)\s*[\]］〕]\s*|(\d{1,3})\s*[.)）、]\s+(?!\d))(.+)$", raw_ln)
+            if m_ent:
+                seq_fallback += 1
+                num = m_ent.group(1) or m_ent.group(2)
+                body_old = m_ent.group(3).strip()
+                body_no_id = _RE_INTERNAL_DOCID.sub("", body_old).strip()
+                body_new = normalize_ref_entry(body_no_id)
+                rebuilt = f"[{num}] {body_new}"
+                if body_new != body_no_id or raw_ln != f"[{num}] {body_old}":
+                    n_gbt += 1
+                out_ref.append(rebuilt + nl)
+            else:
+                cleaned = _RE_INTERNAL_DOCID.sub("", raw_ln)
+                out_ref.append(cleaned + nl)
+        if n_docid:
+            changes.append(f"移除文献条目内部标注 ×{n_docid}")
+        if n_gbt:
+            changes.append(f"参考文献 GB/T 7714 规范化 ×{n_gbt}")
+        t = head + "".join(out_ref) + post_sec
+
+    # ④ 清理图表题注行尾残留的内部锚点（如 <!--rk:tab:...--> / <!--rk:fig:...-->）与孤立粗体尾 **
+    sub(r"<!--\s*rk:[^>]*?-->", "", "清理残余图表锚点")
+    sub(r"^(\s*(?:表|图)\s*\d+\s*[　:：.．、]?[^\n*]+?)\*\*([ \t]*)$",
+        lambda m: m.group(1).rstrip() + m.group(2), "清理题注残余粗体标记", re.M)
+    sub(r"^(\s*(?:表|图)\s*\d+[^\n]*?)\t+", lambda m: m.group(1).rstrip(),
+        "清理题注末尾制表符", re.M)
     # ⑤ 行尾空白
     sub(r"[ \t]+$", "", "清理行尾空白", re.M)
     return t, changes

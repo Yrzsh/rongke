@@ -180,6 +180,32 @@ def _add_days(base: str, days: int) -> str:
         return ""
 
 
+def _parse_rep_count(val) -> int | None:
+    """从整数或 'n=3' / '3次生物学重复' / 'triplicate' 解析重复次数。"""
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val if val >= 0 else None
+    if isinstance(val, float):
+        return int(val) if val >= 0 else None
+    s = str(val).strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    m = re.search(r"\bn\s*[=:：]\s*(\d+)", s, re.I)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"(\d+)\s*(?:次|个|份|组)?\s*(?:生物学|技术|平行|独立)?\s*(?:重复|replicates?)", s, re.I)
+    if m2:
+        return int(m2.group(1))
+    if re.search(r"\btriplicate\b", s, re.I):
+        return 3
+    if re.search(r"\bduplicate\b", s, re.I):
+        return 2
+    return None
+
+
 def _validate(ev: dict, st: dict) -> dict:
     """形状校验。**不合格一律抛错** —— 台账里的脏数据比没有数据更糟：
     它会让人以为"我有 5 条定量"，而实际那 5 条是「长得快」这种字。
@@ -327,6 +353,55 @@ def _validate(ev: dict, st: dict) -> dict:
                 ev["follow_up_at"] = _add_days(base, fdays)
         if ev.get("follow_up_at"):
             ev["follow_up_at"] = _norm_date(str(ev["follow_up_at"])) or str(ev["follow_up_at"])[:10]
+        if ev.get("expect_days") is not None and not isinstance(ev.get("expect_days"), bool):
+            try:
+                ev["expect_days"] = max(0, int(ev["expect_days"]))
+            except Exception:
+                ev.pop("expect_days", None)
+        # ★ 结构化实验设计字段：对照 / 重复数 / 绑定方法版本 / 目标指标 / 前置依赖 / 验收标准
+        if isinstance(ev.get("controls"), list):
+            ctrl_items = [str(x).strip() for x in ev["controls"] if str(x).strip()]
+            ev["controls"] = "；".join(ctrl_items)[:400]
+        elif ev.get("controls") is not None:
+            ev["controls"] = str(ev["controls"]).strip()[:400]
+        rep_val = ev.get("replicates")
+        if rep_val is not None and not isinstance(rep_val, bool):
+            parsed_rep = _parse_rep_count(rep_val)
+            if parsed_rep is None or parsed_rep < 1:
+                raise ValueError(f"experiment.replicates 必须是正整数（收到 {rep_val!r}）")
+            ev["replicates"] = parsed_rep
+            if ev.get("n") in (None, ""):
+                ev["n"] = f"n={parsed_rep}"
+        elif ev.get("n") not in (None, ""):
+            ev["n"] = str(ev["n"]).strip()[:80]
+            parsed_rep = _parse_rep_count(ev["n"])
+            if parsed_rep is not None and parsed_rep >= 1:
+                ev["replicates"] = parsed_rep
+        mid_raw = str(ev.get("method_id") or "").strip()
+        if mid_raw:
+            m_at = re.match(r"^([A-Za-z0-9_-]{1,48})(?:@?v(\d+))?$", mid_raw, re.I)
+            if m_at:
+                ev["method_id"] = m_at.group(1)
+                if m_at.group(2) and ev.get("method_version") in (None, ""):
+                    ev["method_version"] = int(m_at.group(2))
+            else:
+                ev["method_id"] = mid_raw[:48]
+        if ev.get("method_version") not in (None, "") and not isinstance(ev.get("method_version"), bool):
+            try:
+                ev["method_version"] = max(1, int(ev["method_version"]))
+            except Exception:
+                raise ValueError(f"experiment.method_version 必须是 >=1 的整数（收到 {ev.get('method_version')!r}）") from None
+        for lst_key in ("metrics", "feeds", "depends_on"):
+            raw_lst = ev.get(lst_key)
+            if isinstance(raw_lst, str):
+                items = [x.strip() for x in re.split(r"[,，;；\s]+", raw_lst) if x.strip()]
+                ev[lst_key] = items[:20]
+            elif isinstance(raw_lst, list):
+                ev[lst_key] = [str(x).strip() for x in raw_lst if str(x).strip()][:20]
+        if eid in (ev.get("depends_on") or []):
+            raise ValueError(f"实验 {eid} 不能把自身列为前置依赖（depends_on={eid}）")
+        if ev.get("acceptance") is not None:
+            ev["acceptance"] = str(ev["acceptance"]).strip()[:400]
     if k == "progress":
         ident = str(ev.get("id") or "").strip()
         if not ident:
@@ -944,15 +1019,72 @@ _RE_EXPLICIT_DATE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
 _RE_DAY_RANGE = re.compile(r"(?:Day|D|第)\s*(\d{1,3})(?:\s*[-~至到]\s*(\d{1,3}))?\s*(?:天|日)?", re.I)
 _RE_DUR_DAYS = re.compile(r"(?:预计|耗时|周期|用时|duration)?\s*(\d{1,3})\s*(?:天|日|days?)\b", re.I)
 _RE_DUR_WEEKS = re.compile(r"(\d{1,2})\s*(?:周|weeks?)\b", re.I)
+_RE_CTRL_FIELD = re.compile(r"(?:对照|controls?)\s*[:：]\s*([^；;\n|]+)", re.I)
+_RE_CTRL_INLINE = re.compile(
+    r"(阴性对照|阳性对照|空白对照|溶剂对照|野生型对照|双亲本?对照|亲本对照|未处理对照|"
+    r"vehicle\s+control|positive\s+control|negative\s+control|blank\s+control|sham)",
+    re.I,
+)
+_RE_METHOD_REF = re.compile(
+    r"(?:方法|method)\s*[:：]\s*([A-Za-z0-9_-]{1,48})(?:@?v(\d+))?|\[method:([A-Za-z0-9_-]{1,48})(?:@?v(\d+))?\]",
+    re.I,
+)
+_RE_METRIC_FIELD = re.compile(r"(?:指标|metrics?|读出|readout)\s*[:：]\s*([^；;\n|]+)", re.I)
+_RE_DEPENDS_FIELD = re.compile(r"(?:依赖|前置|depends_on)\s*[:：]?\s*([A-Za-z0-9_,-]+)", re.I)
+_RE_ACCEPT_FIELD = re.compile(r"(?:判据|标准|质控|过线|验收|acceptance)\s*[:：]\s*([^；;\n|]+)", re.I)
+
+
+def _extract_design_fields(text: str) -> dict:
+    """从单条实验步骤文本确定性抽取对照 / 重复数 / 绑定方法 / 指标 / 依赖 / 验收判据。"""
+    t = str(text or "")
+    out: dict = {}
+    cm = _RE_CTRL_FIELD.search(t)
+    if cm:
+        out["controls"] = cm.group(1).strip().rstrip("，,。)")[:400]
+    else:
+        hits = []
+        for m in _RE_CTRL_INLINE.finditer(t):
+            v = m.group(1).strip()
+            if v and v not in hits:
+                hits.append(v)
+        if hits:
+            out["controls"] = "、".join(hits)[:400]
+    rep = _parse_rep_count(t)
+    if rep is not None and rep >= 1:
+        out["replicates"] = rep
+        out["n"] = f"n={rep}"
+    mm = _RE_METHOD_REF.search(t)
+    if mm:
+        mid = mm.group(1) or mm.group(3)
+        mver = mm.group(2) or mm.group(4)
+        if mid:
+            out["method_id"] = mid
+        if mver:
+            out["method_version"] = int(mver)
+    mtm = _RE_METRIC_FIELD.search(t)
+    if mtm:
+        raw_ms = [x.strip() for x in re.split(r"[,，/、]+", mtm.group(1)) if x.strip()]
+        if raw_ms:
+            out["metrics"] = raw_ms[:12]
+    dpm = _RE_DEPENDS_FIELD.search(t)
+    if dpm:
+        deps = [x.strip() for x in re.split(r"[,，]+", dpm.group(1)) if re.match(r"^(?:E\d+|exp-[A-Za-z0-9_-]+)$", x.strip(), re.I)]
+        if deps:
+            out["depends_on"] = deps[:10]
+    acm = _RE_ACCEPT_FIELD.search(t)
+    if acm:
+        out["acceptance"] = acm.group(1).strip().rstrip("，,。)")[:400]
+    return out
 
 
 def parse_experimental_plan(raw_text: str, *, title: str = "",
                             start_date: str = "",
                             default_follow_up_days: int = 3) -> dict:
-    """把自由文本/Markdown 实验计划确定性拆成「实验步骤 + 排期 + 随访节点」。
+    """把自由文本/Markdown 实验计划确定性拆成「实验步骤 + 排期 + 随访节点 + 实验设计要素」。
 
     支持常见写法：编号列表（1. / 1)）、复选框（- [ ]）、阶段标题（## 阶段一）、
-    时间线索（Day 1-3 / 第 5 天 / 预计 4 天 / 2 周 / 2026-11-25）。
+    时间线索（Day 1-3 / 第 5 天 / 预计 4 天 / 2 周 / 2026-11-25）、
+    设计线索（对照：... / n=3 / 方法：id@v2 / 指标：... / 判据：...）。
     """
     src = str(raw_text or "").replace("\r\n", "\n").strip()
     base_date = _norm_date(start_date) or _today()
@@ -989,7 +1121,7 @@ def parse_experimental_plan(raw_text: str, *, title: str = "",
         if not item_text:
             continue
 
-        # 提取日期 / 天数 / 优先级
+        # 提取日期 / 天数 / 优先级 / 科学设计字段
         explicit_dates = _RE_EXPLICIT_DATE.findall(item_text)
         day_m = _RE_DAY_RANGE.search(item_text)
         dur_days = None
@@ -1017,12 +1149,13 @@ def parse_experimental_plan(raw_text: str, *, title: str = "",
             cursor_days += dur_days
             step_due = _add_days(base_date, cursor_days)
 
+        design = _extract_design_fields(item_text)
         prio = "high" if any(k in item_text for k in ("关键", "核心", "优先", "P0", "对照", "必须")) else "normal"
         clean_title = re.sub(r"\s*[（(]\s*(?:预计|周期|耗时)?\s*\d+\s*(?:天|日|周)\s*[)）]", "", item_text)
         clean_title = clean_title.strip()[:180] or item_text[:180]
         follow_at = step_due if _days_between(step_start, step_due) <= follow_gap else _add_days(step_start, follow_gap)
 
-        steps.append({
+        row = {
             "title": clean_title,
             "phase": phase,
             "started": step_start,
@@ -1030,8 +1163,10 @@ def parse_experimental_plan(raw_text: str, *, title: str = "",
             "follow_up_at": follow_at,
             "duration_days": dur_days,
             "priority": prio,
-            "protocol": item_text[:300],
-        })
+            "protocol": item_text[:400],
+        }
+        row.update(design)
+        steps.append(row)
 
     if not plan_title:
         first_line = (lines[0].lstrip("#").strip() if lines else "")[:80]
@@ -1053,8 +1188,9 @@ def import_plan(slug: str, *, raw_text: str = "", title: str = "",
                 root=None) -> dict:
     """接收一份实验计划并按课题存入 LAB.jsonl：
     1) 写 `plan` 记录；
-    2) 为每个实验步骤创建 `experiment` 记录（带起始日、截止日、跟进日）；
+    2) 为每个实验步骤创建 `experiment` 记录（含起始日、截止日、跟进日与对照/重复/方法/判据）；
     3) 开启 `auto_schedule` 时自动创建后续随访 `todo` 排期；
+    4) 返回 `plan_audit` 实验方案严谨性体检；
     全部 append-only，写完逐条读回核验。
     """
     if not str(raw_text or "").strip() and not (steps or []):
@@ -1102,8 +1238,7 @@ def import_plan(slug: str, *, raw_text: str = "", title: str = "",
         if not sp.get("due"):
             cursor += max(1, dur)
         s_follow = _norm_date(str(sp.get("follow_up_at") or "")) or s_due
-        er = record(
-            slug, "experiment", root=root,
+        exp_kw: dict = dict(
             plan_id=plan_id,
             title=st_title,
             phase=str(sp.get("phase") or ""),
@@ -1116,6 +1251,11 @@ def import_plan(slug: str, *, raw_text: str = "", title: str = "",
             status=str(sp.get("status") or ("running" if idx == 1 else "planned")),
             progress=int(sp.get("progress") or 0),
         )
+        for opt_k in ("controls", "n", "replicates", "method_id", "method_version",
+                      "metrics", "feeds", "depends_on", "acceptance", "method"):
+            if sp.get(opt_k) not in (None, "", []):
+                exp_kw[opt_k] = sp[opt_k]
+        er = record(slug, "experiment", root=root, **exp_kw)
         ex_ev = er["event"]
         created_exps.append(ex_ev)
         if auto_schedule:
@@ -1134,6 +1274,7 @@ def import_plan(slug: str, *, raw_text: str = "", title: str = "",
             created_todos.append(tr["event"])
 
     prog = project_progress(slug, root=root)
+    pa = audit_plan(slug, root=root)
     return {
         "ok": bool(p_res.get("ok")) and len(created_exps) > 0,
         "verified": bool(p_res.get("verified")),
@@ -1142,7 +1283,263 @@ def import_plan(slug: str, *, raw_text: str = "", title: str = "",
         "experiments": created_exps,
         "todos": created_todos,
         "progress": prog,
+        "plan_audit": pa,
     }
+
+
+def _has_dep_cycle(exp_map: dict) -> list[str]:
+    """检测实验前置依赖环路，返回首个成环 ID 链或空列表。"""
+    state_v: dict[str, int] = {}
+    stack: list[str] = []
+
+    def dfs(u: str) -> list[str]:
+        state_v[u] = 1
+        stack.append(u)
+        for dep in ((exp_map.get(u) or {}).get("depends_on") or []):
+            if dep not in exp_map:
+                continue
+            if state_v.get(dep) == 1:
+                idx = stack.index(dep) if dep in stack else 0
+                return stack[idx:] + [dep]
+            if state_v.get(dep, 0) == 0:
+                hit = dfs(dep)
+                if hit:
+                    return hit
+        stack.pop()
+        state_v[u] = 2
+        return []
+
+    for eid in sorted(exp_map):
+        if state_v.get(eid, 0) == 0:
+            hit = dfs(eid)
+            if hit:
+                return hit
+    return []
+
+
+_RE_INLINE_DESIGN_TAIL = re.compile(
+    r"^(.{3,}?)\s*[（(](?:Day\b|第\s*\d+|对照|n\s*=|方法|依赖|判据).*[）)]?$",
+    re.I,
+)
+
+
+def _short_exp_title(title: str, limit: int = 34) -> str:
+    """提炼干净短标题，避免在内联参数括号处截出半截未闭合括号。"""
+    s = str(title or "").strip()
+    m = _RE_INLINE_DESIGN_TAIL.match(s)
+    if m:
+        s = m.group(1).strip()
+    if len(s) <= limit:
+        return s
+    return s[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _audit_exp_list(exps: list[dict], *, methods_map: dict, has_parent_ctrl: bool,
+                    ol_exps: dict, has_outline: bool, plate_failed: list[dict]) -> dict:
+    """对一组实验做严谨性体检（对照 / 重复数 n / 方法版本 / 前置依赖 / 供数与质控）。"""
+    active = [e for e in exps if e.get("status") != "dropped"]
+    if not active and not plate_failed:
+        return {"ok": True, "exists": False, "score": None, "ready": False,
+                "n_experiments": 0, "issues": [], "summary": "还没有实验步骤。"}
+
+    by_id = {str(e.get("id") or f"STEP{i}"): e for i, e in enumerate(active, 1)}
+    issues: list[dict] = []
+
+    for eid, ex in by_id.items():
+        title = str(ex.get("title") or eid)
+        short_title = _short_exp_title(title)
+        proto = str(ex.get("protocol") or "")
+        blob = f"{title} {proto}".lower()
+        is_lit_only = any(w in blob for w in ("文献调研", "查文献", "整理资料", "综述")) and not any(
+            w in blob for w in ("测定", "培养", "发酵", "染色", "筛选", "对照", "处理", "实验", "qpcr", "elisa")
+        )
+        ctrl = str(ex.get("controls") or "").strip()
+        if not ctrl and not _RE_CTRL_INLINE.search(blob) and not has_parent_ctrl and not is_lit_only:
+            issues.append({
+                "severity": "P1", "code": "missing_controls",
+                "exp_id": eid, "title": title,
+                "what": f"实验 {eid}「{short_title}」未说明对照组（controls）",
+                "fix": "补齐阴性/阳性/空白或亲本对照设置，否则组间差异无法归因。",
+            })
+
+        rep = ex.get("replicates")
+        if rep is None:
+            rep = _parse_rep_count(ex.get("n")) or _parse_rep_count(proto)
+        if not is_lit_only:
+            if rep is None:
+                issues.append({
+                    "severity": "P1", "code": "underpowered_replicates",
+                    "exp_id": eid, "title": title,
+                    "what": f"实验 {eid}「{short_title}」未标注生物学重复数 n",
+                    "fix": "写明重复数（定量验证建议 n 至少为 3，区分生物学与技术重复）。",
+                })
+            elif rep < 3:
+                issues.append({
+                    "severity": "P1", "code": "underpowered_replicates",
+                    "exp_id": eid, "title": title,
+                    "what": f"实验 {eid} 仅设置 n={rep}（单次或双次观察难以做稳健统计推断）",
+                    "fix": "建议提高独立生物学重复数，通常定量指标需 n 至少为 3。",
+                })
+
+        mid = str(ex.get("method_id") or "").strip()
+        mver = ex.get("method_version")
+        if mid:
+            mobj = methods_map.get(mid)
+            if mobj is None:
+                issues.append({
+                    "severity": "P1", "code": "method_unbound_or_outdated",
+                    "exp_id": eid, "title": title,
+                    "what": f"实验 {eid} 绑定的方法 {mid} 不在当前课题 METHODS.jsonl 台账中",
+                    "fix": f"先用 method_record 登记方法 {mid} 的参数与出处（src=），或修正绑定 ID。",
+                })
+            else:
+                latest_v = int(((mobj.get("latest") or {}).get("version")) or 1)
+                if mver is not None and int(mver) < latest_v:
+                    issues.append({
+                        "severity": "P2", "code": "method_unbound_or_outdated",
+                        "exp_id": eid, "title": title,
+                        "what": f"实验 {eid} 仍指向 {mid} v{mver}，但方法台账已迭代至 v{latest_v}",
+                        "fix": f"确认是刻意复用旧版，还是应更新至 v{latest_v} 后再排批。",
+                    })
+
+        for dep in (ex.get("depends_on") or []):
+            if dep not in by_id and dep not in {str(x.get("id") or "") for x in exps}:
+                issues.append({
+                    "severity": "P1", "code": "dependency_issue",
+                    "exp_id": eid, "title": title,
+                    "what": f"实验 {eid} 的前置依赖 {dep} 不存在",
+                    "fix": "修正 depends_on 编号，或先补建前置实验。",
+                })
+            elif (by_id.get(dep) or {}).get("status") in ("blocked", "dropped"):
+                st_cn = "受阻" if by_id[dep].get("status") == "blocked" else "已放弃"
+                issues.append({
+                    "severity": "P0", "code": "dependency_issue",
+                    "exp_id": eid, "title": title,
+                    "what": f"实验 {eid} 依赖的前置实验 {dep} 当前处于{st_cn}状态",
+                    "fix": f"先解除或重排 {dep}，否则后续步骤执行结果无效。",
+                })
+
+        ol_item = ol_exps.get(eid) or {}
+        feeds = list(ex.get("feeds") or []) or list(ol_item.get("feeds") or [])
+        if has_outline and not feeds:
+            issues.append({
+                "severity": "P2", "code": "unfed_experiment",
+                "exp_id": eid, "title": title,
+                "what": f"实验 {eid}「{short_title}」尚未挂载到大纲供数章节（feeds 为空）",
+                "fix": "在开题大纲中指明该实验支撑哪一节的数据需求，避免做了不知道写进哪。",
+            })
+
+    cyc = _has_dep_cycle(by_id)
+    if cyc:
+        issues.append({
+            "severity": "P0", "code": "dependency_issue",
+            "exp_id": cyc[0], "title": "依赖环路",
+            "what": f"实验依赖存在环路：{' -> '.join(cyc)}",
+            "fix": "断开循环依赖，确保实验步骤形成有向无环图。",
+        })
+
+    for pf in plate_failed[:3]:
+        issues.append({
+            "severity": "P0", "code": "plate_qc_alert",
+            "exp_id": str(pf.get("code") or "PLATE"), "title": "板内质控未过",
+            "what": f"最近孔板质控告警：{str(pf.get('text') or '')[:120]}",
+            "fix": "排查阳性/阴性对照孔有效数、边沿效应或试剂盒线性段，重测过线后再算正式数据。",
+        })
+
+    penalty = sum(22 if i["severity"] == "P0" else (12 if i["severity"] == "P1" else 5) for i in issues)
+    score = max(0, 100 - penalty)
+    p0_p1 = sum(1 for i in issues if i["severity"] in ("P0", "P1"))
+    ready = bool(active) and p0_p1 == 0
+    return {
+        "ok": ready,
+        "exists": True,
+        "score": score,
+        "ready": ready,
+        "n_experiments": len(active),
+        "p0_count": sum(1 for i in issues if i["severity"] == "P0"),
+        "p1_count": sum(1 for i in issues if i["severity"] == "P1"),
+        "p2_count": sum(1 for i in issues if i["severity"] == "P2"),
+        "issues": issues,
+        "summary": (
+            f"共 {len(active)} 个实验步骤，严谨度评分 {score}/100："
+            + ("通过（对照/重复/依赖基本齐备）" if ready else f"发现 {p0_p1} 项硬缺口（含 P0/P1）需在开做前补齐")
+        ),
+    }
+
+
+def _plate_qc_alerts(st: dict) -> list[dict]:
+    """检查台账里是否有未消解的板质控告警。"""
+    plate_obs = [o for o in (st.get("observes") or []) if "[板内质控]" in str(o.get("text") or "")]
+    if not plate_obs:
+        return []
+    last = plate_obs[-1]
+    txt = str(last.get("text") or "")
+    if any(w in txt for w in ("没过", "不可信", "无效", "不足")):
+        return [last]
+    return []
+
+
+def audit_parsed_steps(steps: list[dict], slug: str = "", root=None) -> dict:
+    """对解析预览中的实验步骤立即跑严谨性预检（不写盘）。"""
+    methods_map: dict = {}
+    has_parent = False
+    ol_exps: dict = {}
+    has_outline = False
+    if slug and topic.read_topic(slug, root=root) is not None:
+        try:
+            st = _state(slug, root)
+            has_parent = any((s or {}).get("role") == "parent" for s in (st.get("strains") or {}).values())
+        except Exception:
+            pass
+        try:
+            from . import methods as _M
+            methods_map = _M.state(slug, root=root).get("methods") or {}
+        except Exception:
+            pass
+        try:
+            from . import outline as _O
+            ol = _O.load(slug, root=root)
+            if ol:
+                has_outline = True
+                ol_exps = {x.get("id"): x for x in (ol.get("experiments") or []) if x.get("id")}
+        except Exception:
+            pass
+    norm_steps = []
+    for i, sp in enumerate(steps or [], 1):
+        row = dict(sp) if isinstance(sp, dict) else {"title": str(sp)}
+        row.setdefault("id", f"STEP{i:02d}")
+        norm_steps.append(row)
+    return _audit_exp_list(
+        norm_steps, methods_map=methods_map, has_parent_ctrl=has_parent,
+        ol_exps=ol_exps, has_outline=has_outline, plate_failed=[],
+    )
+
+
+def audit_plan(slug: str, root=None) -> dict:
+    """对课题实验台账已落地实验做结构化严谨性体检（纯只读复算）。"""
+    st = _state(slug, root)
+    exps = list((st.get("experiments") or {}).values())
+    has_parent = any((s or {}).get("role") == "parent" for s in (st.get("strains") or {}).values())
+    methods_map: dict = {}
+    try:
+        from . import methods as _M
+        methods_map = _M.state(slug, root=root).get("methods") or {}
+    except Exception:
+        pass
+    ol_exps: dict = {}
+    has_outline = False
+    try:
+        from . import outline as _O
+        ol = _O.load(slug, root=root)
+        if ol:
+            has_outline = True
+            ol_exps = {x.get("id"): x for x in (ol.get("experiments") or []) if x.get("id")}
+    except Exception:
+        pass
+    return _audit_exp_list(
+        exps, methods_map=methods_map, has_parent_ctrl=has_parent,
+        ol_exps=ol_exps, has_outline=has_outline, plate_failed=_plate_qc_alerts(st),
+    )
 
 
 def _schedule_bucket(due: str, status: str, asof: str) -> tuple[str, int | None]:
@@ -1499,37 +1896,52 @@ def render_md(slug: str, now: str = "", asof: str = "", root=None) -> str:
             L.append(f"   - 依据：{a['why']}　〔来源：{a['source']}〕")
     L.append("")
 
-    # ── 五、方法锚点
-    L.append("## 五、方法来源（每条可在文献库按 doc_id + 页码反查）")
-    L.append("")
-    L.append("**定量指标**")
-    for m in A.TARGET_METRICS:
-        ref = f"；参照 {m['reference']}" if m.get("reference") else ""
-        L.append(f"- {m['label']}（{m['unit']}，n≥{m['n_min']}）：{m['method']}　〔{m['anchor']}{ref}〕")
-    L.append("")
-    L.append("**融合子身份证据链（按成本排）**")
-    for x in A.IDENTITY_CHAIN:
-        L.append(f"- {x['label']}：{x['how'][:70]}　〔{x['anchor']}〕（{x['cost']}）")
-    L.append("")
+    # ── 五、方法来源（非菌株且已有实验设计的通用课题跳过虫草融合子专属模板）
+    has_exps = bool(st.get("plans") or st.get("experiments"))
+    if mx["rows"] or not has_exps:
+        L.append("## 五、方法来源（每条可在文献库按 doc_id + 页码反查）")
+        L.append("")
+        L.append("**定量指标**")
+        for m in A.TARGET_METRICS:
+            ref = f"；参照 {m['reference']}" if m.get("reference") else ""
+            L.append(f"- {m['label']}（{m['unit']}，n≥{m['n_min']}）：{m['method']}　〔{m['anchor']}{ref}〕")
+        L.append("")
+        L.append("**融合子身份证据链（按成本排）**")
+        for x in A.IDENTITY_CHAIN:
+            L.append(f"- {x['label']}：{x['how'][:70]}　〔{x['anchor']}〕（{x['cost']}）")
+        L.append("")
 
-    # ── 六、实验计划与进度追踪（有计划/实验事件时才渲染） ──
-    if st.get("plans") or st.get("experiments"):
+    # ── 六、实验计划、设计矩阵与进度追踪（有计划/实验事件时才渲染） ──
+    if has_exps:
         pp = project_progress(slug, asof=asof, root=root)
-        L.append(f"## 六、实验计划与进度追踪（总体进度 {pp['overall_progress_pct']}%）")
+        pa = audit_plan(slug, root=root)
+        score_txt = f" ｜ 设计严谨度 {pa['score']}/100" if pa.get("score") is not None else ""
+        L.append(f"## 六、实验计划与设计执行矩阵（总体进度 {pp['overall_progress_pct']}%{score_txt}）")
         L.append("")
         for p_item in pp["plans"]:
             L.append(f"- 计划 `{p_item['id']}`：**{p_item.get('title','')}**"
                      + (f"（起始 {p_item['start_date']}）" if p_item.get("start_date") else ""))
         if pp["experiments"]:
             L.append("")
-            L.append("| 编号 | 实验步骤 | 状态 | 进度 | 截止 | 跟进日 | 最近备注 |")
-            L.append("|---|---|---|---|---|---|---|")
+            L.append("| 编号 | 实验步骤 | 对照设置 | n | 绑定方法 | 依赖 | 状态 | 进度 | 跟进日 | 最近备注 |")
+            L.append("|---|---|---|---|---|---|---|---|---|---|")
             for ex in pp["experiments"]:
+                m_ref = ex.get("method_id") or ex.get("method") or "—"
+                if ex.get("method_id") and ex.get("method_version"):
+                    m_ref = f"{ex['method_id']}@v{ex['method_version']}"
+                deps = "、".join(ex.get("depends_on") or []) or "—"
+                n_disp = str(ex.get("n") or (f"n={ex['replicates']}" if ex.get("replicates") else "") or "—")
                 L.append(
-                    f"| {ex['id']} | {ex.get('title','—')} | {ex.get('status','planned')} | "
-                    f"{ex.get('progress', 0)}% | {ex.get('due') or '—'} | "
-                    f"{ex.get('follow_up_at') or '—'} | {ex.get('last_note') or ex.get('note') or '—'} |"
+                    f"| {ex['id']} | {ex.get('title','—')} | {ex.get('controls') or '—'} | "
+                    f"{n_disp} | {m_ref} | {deps} | {ex.get('status','planned')} | "
+                    f"{ex.get('progress', 0)}% | {ex.get('follow_up_at') or ex.get('due') or '—'} | "
+                    f"{ex.get('last_note') or ex.get('note') or '—'} |"
                 )
+        if pa.get("issues"):
+            L.append("")
+            L.append("**实验设计体检发现：**")
+            for iss in pa["issues"][:8]:
+                L.append(f"- [{iss['severity']}] {iss['what']} → 建议：{iss['fix']}")
         L.append("")
 
     # ── 附、作废清单

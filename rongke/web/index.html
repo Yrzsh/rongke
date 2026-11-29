@@ -193,26 +193,29 @@
           <!-- W18-A · 标记与主标题同一行居中，照 DSH HeroShell 的 `.headline` -->
           <div class="herohead">
             <div class="em">荣</div>
-            <h2>今天推进哪项研究？</h2>
+            <h2>研究工作台</h2>
           </div>
           <p class="rk-sub"><span class="rk-inline-topic">课题：<b id="rkHubTopic">读取中…</b> <span id="rkHubStats"></span></span><button class="rk-linkbtn" type="button" data-rk-cmd="open-mentor-mgr">切换 / 大纲</button><button class="rk-linkbtn" type="button" data-rk-cmd="toggle-mentor">导师模式</button></p>
           <div class="rk-hub" id="rkHub">
             <div class="rk-tiles">
-              <button class="rk-tile" type="button" data-rk-cmd="direct-draft">
-                <span class="rk-tic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5"/></svg></span>
-                <span class="rk-tinfo"><b>一轮直出初稿</b><small>结构成稿，右侧直接微调</small></span>
+              <button class="rk-tile rk-tile-feat" type="button" data-rk-cmd="direct-draft">
+                <span class="rk-tile-top">
+                  <span class="rk-tic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5"/></svg></span>
+                  <span class="rk-kicker">核心工作流</span>
+                </span>
+                <span class="rk-tinfo"><b>一轮直出初稿</b><small>证据入池、大纲对齐、结构成稿与右侧即时排版</small></span>
               </button>
-              <button class="rk-tile" type="button" data-rk-cmd="plan-import">
+              <button class="rk-tile rk-tile-wide" type="button" data-rk-cmd="plan-import">
                 <span class="rk-tic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 2.5h4M6.5 2.5v3.8L3.4 12a1.3 1.3 0 0 0 1.2 2h6.8a1.3 1.3 0 0 0 1.2-2L9.5 6.3V2.5"/><path d="M5 9.6h6"/></svg></span>
-                <span class="rk-tinfo"><b>实验计划与排期</b><small>方案拆解、进度与板内质控</small></span>
+                <span class="rk-tinfo"><b>实验计划与排期</b><small>方案拆解 · 进度表 · 板内质控</small></span>
               </button>
               <button class="rk-tile" type="button" data-rk-cmd="mentor-guide">
                 <span class="rk-tic" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="5.2" r="2.3"/><path d="M3.2 13.2c.6-2.8 2.2-4.2 4.8-4.2s4.2 1.4 4.8 4.2"/></svg></span>
-                <span class="rk-tinfo"><b>导师指导与课题</b><small>大纲对账、深学与方向把关</small></span>
+                <span class="rk-tinfo"><b>导师指导</b><small>大纲对账与方向把关</small></span>
               </button>
               <button class="rk-tile" type="button" data-rk-cmd="mentor-critique">
                 <span class="rk-tic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2.5 13 4.6v3.6c0 3.3-2.2 5.1-5 6.3-2.8-1.2-5-3-5-6.3V4.6Z"/><path d="M5.8 8 7.4 9.5l3-3"/></svg></span>
-                <span class="rk-tinfo"><b>报告诊断与挑错</b><small>论断、方法与统计漏洞审查</small></span>
+                <span class="rk-tinfo"><b>审稿挑错</b><small>论断、方法与统计审查</small></span>
               </button>
             </div>
           </div>
@@ -239,7 +242,7 @@
                   <span class="m-time" hidden></span>
                   <span class="m-ctx" hidden></span>
                 </span>
-                <span class="chev" aria-hidden="true">▸</span>
+                <span class="chev" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg></span>
               </button>
               <div class="aproc-b"><div class="round"></div></div>
             </div>
@@ -707,6 +710,11 @@
       <button class="mini" id="deskFindPrev" title="上一处">↑</button>
       <button class="mini" id="deskFindNext" title="下一处">↓</button>
     </div>
+    <div class="dwbbar" id="deskWbBar" hidden>
+      <span class="dwblabel">并行工作台</span>
+      <div class="dwbtabs" id="deskWbTabs"></div>
+      <a class="mini" id="deskWbExt" target="_blank" rel="noopener" hidden>新标签 ↗</a>
+    </div>
     <div class="dprog"><i id="deskProg"></i></div>
     <div class="dbody">
       <nav class="dtoc" id="deskToc"></nav>
@@ -750,6 +758,9 @@
           <img class="opageimg" id="origImg" alt="原页" hidden>
           <div class="ofilm" id="origFilm" hidden></div>
         </div>
+      </div>
+      <div class="dwb" id="deskWb" hidden>
+        <iframe id="deskWbFrame" title="并行工作台" sandbox="allow-scripts allow-same-origin allow-downloads allow-modals"></iframe>
       </div>
     </div>
   </aside>

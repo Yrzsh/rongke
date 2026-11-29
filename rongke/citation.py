@@ -19,17 +19,24 @@
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 
 CROSSREF = "https://api.crossref.org/works/"
 # ⚠️ 非通用 UA：Crossref 对匿名/默认 UA 会给更差的限流待遇，
-#    并与 llm.py 保持一致的自我标识策略。
-_UA = {"User-Agent": "Rongke/0.0.1 (research agent; mailto:rongke@localhost)"}
+#    并与 llm.py 保持一致的自我标识策略；关闭长连接避免经代理复用断链报 EOF。
+_UA = {
+    "User-Agent": "Rongke/0.0.1 (research agent; mailto:rongke@localhost)",
+    "Connection": "close",
+}
+_RETRY_HTTP = frozenset({408, 429, 500, 502, 503, 504})
 
 _RETRACT_TYPES = {"retraction", "retract", "retraction-of"}
 
@@ -73,19 +80,27 @@ def _title_verdict(expect: str, actual: str) -> tuple[bool, float, str]:
     return r >= 0.7, r, ""
 
 
-def _fetch(doi: str, timeout: int = 30) -> dict | None:
-    """取 Crossref 记录。DOI 不存在返回 None（与网络故障区分开）。"""
+def _fetch(doi: str, timeout: int = 30, retries: int = 2) -> dict | None:
+    """取 Crossref 记录。DOI 不存在返回 None（与网络故障区分开），瞬时 TLS/5xx 做有限重试。"""
     url = CROSSREF + urllib.parse.quote(doi.strip())
-    req = urllib.request.Request(url, headers=_UA)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8", errors="replace")).get("message") or {}
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        raise
-    except Exception:
-        raise
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, headers=_UA)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8", errors="replace")).get("message") or {}
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code in _RETRY_HTTP and attempt < retries:
+                time.sleep(0.4 * (attempt + 1))
+                continue
+            raise
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
+            if attempt < retries:
+                time.sleep(0.4 * (attempt + 1))
+                continue
+            raise
+    return None
 
 
 def _title_of(m: dict) -> str:
@@ -125,6 +140,9 @@ def check_doi(
     out["type"] = m.get("type")
     out["journal"] = (m.get("container-title") or [""])[0]
     out["publisher"] = m.get("publisher")
+    out["volume"] = str(m.get("volume") or "").strip()
+    out["issue"] = str(m.get("issue") or "").strip()
+    out["pages"] = str(m.get("page") or "").strip()
     yr = (m.get("issued", {}).get("date-parts") or [[None]])[0][0]
     out["year"] = yr
     auths = m.get("author") or []
@@ -209,16 +227,74 @@ def check_doi(
     return out
 
 
+def _parse_doi_list(dois: "list[str] | str | None") -> list[str]:
+    if not dois:
+        return []
+    raw_parts = dois if isinstance(dois, (list, tuple)) else re.split(r"[,;\s\n]+", str(dois))
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in raw_parts:
+        s = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", str(p or "").strip(), flags=re.I).rstrip(".")
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out
+
+
+def verify_citations_batch(dois: "list[str] | str", max_items: int = 25) -> dict:
+    """并发受控批量核验多个 DOI（最多 max_items 条），返回统一结构并供文献池自动回填元数据。"""
+    parsed = _parse_doi_list(dois)
+    truncated = len(parsed) > max_items
+    batch = parsed[:max_items]
+    if not batch:
+        return {"ok": False, "error": "dois 不能为空", "n": 0, "items": []}
+
+    def _one(d: str) -> dict:
+        r = check_doi(d)
+        if r.get("retracted"):
+            r["action"] = "把这条引用从稿件里删掉，或替换为未撤稿的原始研究并说明。"
+        elif not r.get("exists") and not r.get("error"):
+            r["action"] = "这条引用查无此文，极可能是编造的。删掉它，不要试图改写 DOI 蒙混。"
+        return r
+
+    workers = min(4, len(batch))
+    if workers <= 1:
+        items = [_one(d) for d in batch]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            items = list(ex.map(_one, batch))
+
+    return {
+        "ok": True,
+        "batch": True,
+        "n": len(items),
+        "truncated": truncated,
+        "requested_total": len(parsed),
+        "exists": sum(1 for x in items if x.get("exists")),
+        "retracted": sum(1 for x in items if x.get("retracted")),
+        "not_found": [x["doi"] for x in items if not x.get("exists") and not x.get("error")],
+        "errors": [x["doi"] for x in items if x.get("error")],
+        "items": items,
+    }
+
+
 def verify_citation(
-    doi: str,
+    doi: str = "",
     expect_title: str = "",
     expect_year: str = "",
     expect_authors: str = "",
+    dois: "list[str] | str | None" = None,
 ) -> str:
-    """工具入口：返回 JSON 文本。"""
-    if not (doi or "").strip():
-        return json.dumps({"error": "doi 不能为空"}, ensure_ascii=False)
-    r = check_doi(doi, expect_title, expect_year, expect_authors)
+    """工具入口：单条传 doi，批量（最多 25 条）传 dois，返回 JSON 文本。"""
+    if dois is not None and (isinstance(dois, (list, tuple)) or str(dois).strip()):
+        return json.dumps(verify_citations_batch(dois), ensure_ascii=False, indent=1)
+    s_doi = str(doi or "").strip()
+    if not s_doi:
+        return json.dumps({"error": "doi 或 dois 至少传一个"}, ensure_ascii=False)
+    multi = _parse_doi_list(s_doi)
+    if len(multi) > 1:
+        return json.dumps(verify_citations_batch(multi), ensure_ascii=False, indent=1)
+    r = check_doi(s_doi, expect_title, expect_year, expect_authors)
     # 给模型一句明确的行动指引，而不只是丢一堆字段
     if r.get("retracted"):
         r["action"] = "把这条引用从稿件里删掉，或替换为未撤稿的原始研究并说明。"
@@ -232,13 +308,18 @@ def verify_citation(
 VERIFY_SCHEMA = {
     "type": "object",
     "properties": {
-        "doi": {"type": "string", "description": "要核验的 DOI，如 10.1038/nature12373"},
+        "doi": {"type": "string", "description": "要核验的单条 DOI，如 10.1038/nature12373"},
+        "dois": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "（推荐批量）一次核验多条 DOI（最多 25 条，也接受逗号分隔字符串），自动返回完整作者/期刊/卷期页并回填文献池",
+        },
         "expect_title": {"type": "string",
-                         "description": "（可选）稿件里写的标题，用于一致性核对"},
+                         "description": "（可选，单条模式）稿件里写的标题，用于一致性核对"},
         "expect_year": {"type": "string",
-                        "description": "（可选）稿件里写的年份，用于一致性核对"},
+                        "description": "（可选，单条模式）稿件里写的年份，用于一致性核对"},
         "expect_authors": {"type": "string",
-                           "description": "（可选）稿件里写的作者（逗号分隔），用于一致性核对"},
+                           "description": "（可选，单条模式）稿件里写的作者（逗号分隔），用于一致性核对"},
     },
-    "required": ["doi"],
+    "required": [],
 }

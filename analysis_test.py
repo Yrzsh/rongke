@@ -632,6 +632,85 @@ def test_all_kinds(tmp: Path) -> None:
            f"未过：{bad} {r.blockers[:1]}")
 
 
+def test_barh_no_false_mean(tmp: Path) -> None:
+    """回归：barh 每类仅 1 条记录时不伪造 'mean of N rows' 图例，多行聚合时保留。"""
+    p_single = tmp / "barh_single.csv"
+    p_single.write_text("strain,fold\nBS-5962,2.5\nZJB19050,2.6\nZJB18001,2.3\n", encoding="utf-8")
+    r_single = A.analyze(p_single, kind="barh", x="strain", y="fold", out_dir=tmp / "bs1")
+    ok(r_single["ran"], "barh 单行/类正常出图")
+    py_single = (tmp / "bs1" / "plot.py").read_text(encoding="utf-8")
+    svg_single = (tmp / "bs1" / "figure.svg").read_text(encoding="utf-8")
+    ok("各类均值" not in svg_single and "is_aggregated = AGG != \"none\"" in py_single,
+       "单行/类 barh 不生成虚假「各类均值」图例")
+
+    p_multi = tmp / "barh_multi.csv"
+    p_multi.write_text("strain,fold\nBS-5962,2.4\nBS-5962,2.6\nZJB19050,2.2\nZJB19050,2.4\n", encoding="utf-8")
+    r_multi = A.analyze(p_multi, kind="barh", x="strain", y="fold", out_dir=tmp / "bs2")
+    ok(r_multi["ran"], "barh 多行聚合正常出图")
+    svg_multi = (tmp / "bs2" / "figure.svg").read_text(encoding="utf-8")
+    ok("各类均值（4 行 → 2 类）" in svg_multi and "(n=2)" in svg_multi,
+       "真重复测量的 barh 仍求均值，并写明行→类与每类 n")
+
+
+def test_bar_no_silent_mean_across_conditions(tmp: Path) -> None:
+    """回归（2026-11-28 真实综述）：文献汇总表同一成分来自不同处理，绝不能被平均。"""
+    p = tmp / "lit.csv"
+    p.write_text("strain,treatment,target,increase_pct,source\n"
+                 "BS-5962,原生质体UV,腺苷,95.8,巩2011\n"
+                 "BS-5962,原生质体UV,甘露醇,42.4,巩2011\n"
+                 "ZJB19050,ARTP+EMS,腺苷,160.2,徐2020\n"
+                 "ZJB19050,ARTP+EMS,鸟苷,67.4,徐2020\n"
+                 "ZJB18001,γ+UV,虫草素,134.6,蔡2021\n", encoding="utf-8")
+    for kind, kw, sub in (("barh", {"x": "target"}, "l1"),
+                          ("bar", {"x": "strain", "group": "target"}, "l2")):
+        r = A.analyze(p, kind=kind, y="increase_pct", ylabel="增产幅度（%）",
+                      out_dir=tmp / sub, **kw)
+        plan = r["plan"]
+        ok(r["ran"] and plan["agg"] == "none" and plan["kind"] == "barh",
+           f"{kind}：跨处理的重复类别改为逐行横向柱", str(plan.get("agg")))
+        ok(plan["color"] == "treatment" and plan["label"] == "strain",
+           f"{kind}：自动按处理上色、标签附菌株（不选出处列）",
+           f"{plan.get('color')}/{plan.get('label')}")
+        ok(any("静默求均值" in w for w in plan.get("warnings", [])),
+           f"{kind}：返回里明说拦下了一次求均值")
+        svg = (tmp / sub / "figure.svg").read_text(encoding="utf-8")
+        ok(">160.2<" in svg and ">95.8<" in svg and ">128<" not in svg,
+           f"{kind}：两条腺苷各自成柱，没有 128 这个假均值")
+        ok("ARTP+EMS" in svg and "increase_pct" not in svg,
+           f"{kind}：有处理图例、轴标题不是列名")
+    r = A.analyze(p, kind="barh", x="target", y="increase_pct", out_dir=tmp / "l3")
+    ok(any("列名" in w for w in r["plan"].get("warnings", [])),
+       "轴标题仍是列名时给出改名提醒")
+    try:
+        A.analyze(p, kind="barh", x="target", y="increase_pct", color="nope",
+                  out_dir=tmp / "l4", emit=False)
+        ok(False, "color 指向不存在的列要报错")
+    except ValueError:
+        ok(True, "color 指向不存在的列要报错")
+    real = tmp / "lit9.csv"
+    real.write_text("strain,treatment,target,increase_pct,source\n"
+                    "BS-5962（被毛孢）,原生质体UV,腺苷,95.8,巩伯梁2011\n"
+                    "BS-5962（被毛孢）,原生质体UV,甘露醇,42.4,巩伯梁2011\n"
+                    "ZJB19050（被毛孢）,ARTP+EMS,腺苷,160.2,徐哲文2020\n"
+                    "ZJB19050（被毛孢）,ARTP+EMS,鸟苷,67.4,徐哲文2020\n"
+                    "ZJB19050（被毛孢）,ARTP+EMS,尿苷,113.5,徐哲文2020\n"
+                    "ZJB18001（拟青霉）,γ+UV,虫草素,134.6,蔡雪2021\n"
+                    "No.3（冬虫夏草）,原生质体UV,胞内多糖,52.9,朱蕴兰2010\n"
+                    "No.8（冬虫夏草）,原生质体UV,生物量,55.16,朱蕴兰2010\n"
+                    "No.8（冬虫夏草）,原生质体UV,富硒量,50.11,朱蕴兰2010\n",
+                    encoding="utf-8")
+    r = A.analyze(real, ylabel="增产幅度（%）", out_dir=tmp / "l5")
+    plan = r["plan"]
+    ok(r["ran"] and plan["agg"] == "none" and plan["color"] == "treatment",
+       "真实 9 行表、全自动：区分列基数超色板时仍按处理上色",
+       f"{plan.get('agg')}/{plan.get('color')}")
+    ok(plan.get("xlabel") == "" and not any("列名" in w for w in plan.get("warnings", [])),
+       "全自动时类别轴不残留程序列名", str(plan.get("xlabel")))
+    svg = (tmp / "l5" / "figure.svg").read_text(encoding="utf-8")
+    ok(all(v in svg for v in (">160.2<", ">95.8<", ">134.6<", "γ+UV")),
+       "真实 9 行表：9 根柱各自成柱且带处理图例")
+
+
 # ══════════════════ 主程序 ══════════════════
 def main() -> int:
     print("=" * 62)
@@ -648,6 +727,8 @@ def main() -> int:
                    lambda: test_no_lying(tmp),
                    lambda: test_negative_controls(tmp),
                    lambda: test_date_axis(tmp),
+                   lambda: test_barh_no_false_mean(tmp),
+                   lambda: test_bar_no_silent_mean_across_conditions(tmp),
                    lambda: test_all_kinds(tmp)):
             try:
                 fn()

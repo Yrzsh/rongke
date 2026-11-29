@@ -45,6 +45,12 @@ datas += [(p, "rongke/caps_ext")
 # `__init__.py` / `__main__.py` 恰好以 `_` 开头，滤掉就不是一个包了。
 datas += [(p, "aideck")
           for p in sorted(glob.glob(os.path.join(ROOT, "aideck", "*.py")))]
+datas += [(p, "aidiagram")
+          for p in sorted(glob.glob(os.path.join(ROOT, "aidiagram", "*.py")))]
+datas += [(p, "aitypeset")
+          for p in sorted(glob.glob(os.path.join(ROOT, "aitypeset", "*.py")))]
+datas += [(p, "aiwriter")
+          for p in sorted(glob.glob(os.path.join(ROOT, "aiwriter", "*.py")))]
 
 # ── 自研最小技能（2026-11-05 开源双轨补）──────────────────────────────
 # `vendor/skills/` 是 CC BY-NC-SA 4.0 第三方内容，不进公开仓也不进发行件。
@@ -62,6 +68,14 @@ for _sd in sorted(glob.glob(os.path.join(_skill_root, "*"))):
 hiddenimports = collect_submodules("rongke")
 # aideck 由 canvas_desk 在函数内 `import aideck`（静态分析多半扫不到）：
 hiddenimports += ["aideck", "aideck.canvas", "aideck.studio", "aideck.serve"]
+hiddenimports += ["aidiagram", "aidiagram.svg", "aidiagram.bio",
+                  "aidiagram.engine", "aidiagram.pathway", "aidiagram.craft",
+                  "aidiagram.patterns", "aidiagram.state", "aidiagram.studio",
+                  "aidiagram.serve"]
+hiddenimports += ["aitypeset", "aitypeset.styles", "aitypeset.engine",
+                  "aitypeset.fixer", "aitypeset.state", "aitypeset.serve"]
+hiddenimports += ["aiwriter", "aiwriter.studio", "aiwriter.state",
+                  "aiwriter.serve"]
 # workbench 的 litkb 是外部文件，PyInstaller 看不到它的 import：
 # sqlite3 是它建 FTS 索引用的标准库，别的核心路径没用到，必须显式带上。
 hiddenimports += ["sqlite3"]

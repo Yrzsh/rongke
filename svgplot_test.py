@@ -192,7 +192,7 @@ def claim_(seq: int, tool: str = "plot_svg") -> CompletionClaim:
 def check_gate(reg: ToolRegistry, call_name: str = "plot_svg"):
     tc = reg.call(call_name, {}) if reg.get(call_name) else None
     g = CompletionGate(reg)
-    v = g.check(claim_(tc.seq) if tc else CompletionClaim(deliverables=["figure.svg"],
+    v = g.check(claim_(tc.seq, tool=call_name) if tc else CompletionClaim(deliverables=["figure.svg"],
                                                           summary="done"),
                 contract_())
     return v, g
@@ -239,6 +239,17 @@ reg5 = g5.registry
 reg5.call("audit_figure", {})
 ck(bool(CompletionGate(reg5)._figure_audits()),
    "4.6 已有图面体检台账时走原判定（预览分支不抢判）")
+
+# 4.7 机制图 diagram_svg 预览路线正负控：出图(scope=preview)放行，仅 query(无 scope)仍打回
+DIAG_PREVIEW = {"ok": True, "scope": "preview", "svg": "机制图.svg", "backend": "aidiagram-engine"}
+v_diag_ok, g_diag_ok = check_gate(make_reg(DIAG_PREVIEW, name="diagram_svg"), call_name="diagram_svg")
+ck(bool(g_diag_ok._preview_svg_runs()) and v_diag_ok.passed,
+   "4.7a 正控：diagram_svg 成功出图(scope=preview) ⇒ 第 8 条门按预览路线放行",
+   str(v_diag_ok.reasons))
+DIAG_QUERY = {"ok": True, "op": "query", "revision": 1}
+v_diag_q, g_diag_q = check_gate(make_reg(DIAG_QUERY, name="diagram_svg"), call_name="diagram_svg")
+ck((not g_diag_q._preview_svg_runs()) and (not v_diag_q.passed),
+   "4.7b 负控：diagram_svg 仅做 query(无 scope=preview) ⇒ 不得放行")
 
 
 # ══════════════ 5 · 提示词不再指向不存在的外部工具 ══════════════

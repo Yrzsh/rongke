@@ -292,16 +292,52 @@ class WritingMetricsTool(Capability):
         from .tools import Tool
         from .process_feedback import build_feedback
 
-        def _fn(text: str = "", target_chars: int | None = None, **_kw) -> str:
+        def _fn(text: str = "", path: str = "", target_chars: int | None = None, **_kw) -> str:
+            from pathlib import Path as _Path
+            from .delivery_pipeline import resolve_prose_files as _rpf
+            body = str(text or "")
+            read_src = ""
+            root = _Path.cwd().resolve()
+            raw_path = str(path or "").strip()
+            if raw_path:
+                p = _Path(raw_path)
+                q = p if p.is_absolute() else root / p
+                try:
+                    q = q.resolve()
+                except Exception:
+                    q = None
+                if q is None or (q != root and root not in q.parents):
+                    return f"⛔ 路径越界：{raw_path}（只允许读取工作区内的稿件文件）"
+                if not q.is_file():
+                    return f"⛔ 找不到稿件文件：{raw_path}"
+                body = q.read_text(encoding="utf-8", errors="replace")
+                read_src = q.name
+            else:
+                low = body.strip().lower()
+                is_ph = low in ("", "placeholder", "draft", "manuscript", "fulltext")
+                cand_file = None
+                if not is_ph and "\n" not in body.strip() and len(body.strip()) <= 80:
+                    maybe = (root / body.strip()).resolve()
+                    if (maybe == root or root in maybe.parents) and maybe.is_file() and maybe.suffix.lower() in (".md", ".txt", ".rst", ".tex"):
+                        cand_file = maybe
+                elif is_ph:
+                    prose = _rpf(root, include_exports=False, limit=4)
+                    if prose:
+                        cand_file = prose[0][1]
+                if cand_file is not None and cand_file.is_file():
+                    body = cand_file.read_text(encoding="utf-8", errors="replace")
+                    read_src = cand_file.name
+
             # ★ 11-07：一次回灌「还差什么」+ 全量指标，而不是只给 5 个数
             #   让模型自己外推（D2 实测它为此调了 5 次）。数据源仍是 lint()。
-            fb = build_feedback(text, target_chars=target_chars,
+            fb = build_feedback(body, target_chars=target_chars,
                                 caps=ctx.get("caps"))
             m = fb["metrics"]
             # 预设点名的指标排前面，其余 34 项一次给齐。
             picked = {k: m[k] for k in cfg["metrics"] if k in m}
             rest = {k: v for k, v in m.items() if k not in picked}
-            return (fb["text"] + "\n\n"
+            prefix = f"【读回文件】{read_src}（{len(body)} 字符）\n" if read_src else ""
+            return (prefix + fb["text"] + "\n\n"
                     + "【全量指标 · 内核实测】\n"
                     + "\n".join(f"{k}={v}" for k, v in {**picked, **rest}.items())
                     + "\n\n【人话报告（启发式项仅供参考，不阻断交付）】\n"
@@ -315,13 +351,14 @@ class WritingMetricsTool(Capability):
             registry.register(Tool(
                 name="writing_metrics",
                 description=("一次读回当前稿件的全量实测指标与「还差什么」的差异摘要。"
-                             "贴入稿件全文即可；内核自己算，不要手算字数或比值，"
-                             "也不必反复调用。"),
+                             "长稿直接传 `path='综述.md'`（或留空自动读取工作区主正文），"
+                             "不必把万字全文粘贴进 `text`；内核自己算，不要手算字数或比值。"),
                 parameters={"type": "object",
                             "properties": {
-                                "text": {"type": "string", "description": "稿件全文"},
+                                "path": {"type": "string", "description": "工作区内稿件相对路径（推荐，如 '综述.md'）"},
+                                "text": {"type": "string", "description": "（可选）短稿全文；长稿请直接传 path"},
                                 "target_chars": {"type": "integer", "description": "目标字数（可选）"}},
-                            "required": ["text"]},
+                            "required": []},
                 fn=_fn, domain="core", source="builtin"))
         except Exception as e:                                  # noqa: BLE001
             raise RuntimeError(f"注册 writing_metrics 失败：{type(e).__name__}: {e}") from e

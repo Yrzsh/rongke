@@ -301,6 +301,75 @@ try:
 finally:
     os.chdir(_old_cwd)
 
+print("\n── 7c. PDF 下载状态追踪与大纲逐章规格解析（2026-11-23）──")
+d_pdf = ws()
+hits_call(d_pdf)
+G.ingest_call("literature_fetch", {}, json.dumps({
+    "results": [
+        {"doc_id": A, "ok": True, "chars": 0, "bytes": 4096, "file": "pdfs/docA.pdf", "route": "europepmc"},
+        {"doc_id": B, "ok": False, "chars": 0, "error": "not_oa"},
+    ]
+}, ensure_ascii=False), d_pdf)
+st_pdf = L.load(d_pdf / G.STATE_NAME)
+ft_a = next(e["fulltext"] for e in st_pdf["entries"] if e["doc_id"] == A)
+ft_b = next(e["fulltext"] for e in st_pdf["entries"] if e["doc_id"] == B)
+eq(ft_a["download_status"], "downloaded", "literature_fetch 下载 PDF(chars=0,bytes>0) 标记 downloaded")
+eq(ft_a["file"], "pdfs/docA.pdf", "保留下载文件路径 file")
+eq(ft_b["download_status"], "unavailable", "下载失败标记 unavailable")
+
+(d_pdf / "outline.md").write_text(
+    "# 大纲\n\n"
+    "## 1 机制进展\n"
+    "- 论证：解析原生质体融合通路\n"
+    "- 信息：融合率 35% 定量证据\n"
+    f"- 文献：{A}\n"
+    "- 图表：fig1 技术路线图\n",
+    encoding="utf-8",
+)
+specs = G.outline_chapter_specs(d_pdf)
+eq(len(specs), 1, "outline_chapter_specs 解析出章节规格")
+eq(specs[0]["doc_ids"], [A], "章规格含 doc_ids")
+truth(bool(specs[0]["required_info"]), "章规格含 required_info")
+truth(bool(specs[0]["figures"]), "章规格含 figures")
+
+print("\n── 7d. kb_index 入池与大纲括号 DOI 防幽灵条目（2026-11-24）──")
+truth("kb_index" in G.QUERY_TOOLS, "kb_index 已纳入自动入池检索工具集")
+d_doi = ws()
+rep_ki = G.ingest_call("kb_index", {"query": "hirsutella"}, json.dumps({
+    "hits": [{"doc_id": "kb_idx_001", "title": "本土菌株分离", "year": 2023, "doi": "10.1038/s41586-024-00001-1"}]
+}), root=d_doi)
+truth(rep_ki.get("applied") and rep_ki.get("n_new") == 1, "kb_index 回包自动入池")
+(d_doi / "outline.md").write_text(
+    "# 大纲\n\n## 1 引言\n- ② 绑定文献：kb_idx_001 (10.1038/s41586-024-00001-1)\n",
+    encoding="utf-8",
+)
+boot_doi = G.bootstrap_from_outline(d_doi)
+eq(boot_doi.get("created", []), [], "outline.md 中已有条目的括号 DOI 不得衍生第二条幽灵文献")
+lp_doi_st = L.load(d_doi / G.STATE_NAME)
+eq(len(lp_doi_st.get("entries") or []), 1, "文献池总数仍保持 1 篇")
+
+# 回归：kb_index 布尔值 fulltext=True 不得写成 text="True"；kb_bibtex 不报 parse_failed
+d_bool = ws()
+rep_bool = G.ingest_call("kb_index", {"query": "hirsutella"}, json.dumps({
+    "hits": [{"doc_id": "kb9650b3b9", "title": "菌株选育", "year": 2024, "fulltext": True}]
+}), root=d_bool)
+truth(rep_bool.get("applied") and rep_bool.get("n_new") == 1, "kb_index 布尔 fulltext 正常入池")
+st_bool = L.load(d_bool / G.STATE_NAME)
+eq(st_bool["entries"][0]["fulltext"]["text"], "", "布尔 fulltext=True 不写入伪正文 'True'")
+rep_bib = G.ingest_call("kb_bibtex", {"ids": "kb9650b3b9"}, "@article{kb9650b3b9,", root=d_bool)
+eq(rep_bib.get("applied"), False, "kb_bibtex 不作候选检索入池")
+eq(rep_bib.get("reason"), "not_lit_tool", "kb_bibtex 不误报 parse_failed/shape_unknown")
+
+# 回归：kb_read 回包 {"ok": false}（无全文缓存）不得在 guard_line 谎报「登记 1 条全文状态」
+rep_noft = G.ingest_call("kb_read", {"doc_id": "kb9650b3b9"}, json.dumps({
+    "ok": False, "doc_id": "kb9650b3b9", "error": "这篇没有全文缓存（has_fulltext = false）"
+}), root=d_bool)
+eq(rep_noft.get("n_fulltext_ok"), 0, "无全文回包记 n_fulltext_ok=0")
+eq(rep_noft.get("n_fulltext_unavail"), 1, "无全文回包记 n_fulltext_unavail=1")
+gl_noft = G.guard_line(rep_noft)
+truth("暂无全文" in gl_noft and "登记 1 条全文状态" not in gl_noft,
+      f"guard_line 如实提示暂无全文：{gl_noft}")
+
 print("\n── 8. 判据登记与边界 ──")
 rg = (ROOT / "regress.py").read_text(encoding="utf-8")
 truth('T("litpool-guard"' in rg, "本判据已挂进 regress.py 的 TESTS")

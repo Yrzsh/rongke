@@ -426,14 +426,20 @@ def reconcile(slug: str, root=None) -> dict:
                 "starved": [], "orphan_experiments": [], "unverified": [],
                 "empty_sections": [], "missing_kinds": [], "lines": []}
 
-    # 台账里**真有**的测量：按指标名建集合。只认 measure 事件（定性观察不算数）。
+    # 台账里**真有**的测量与实验受阻情况：只认 measure 事件（定性观察不算数）。
     have_metrics: set = set()
+    blocked_exps: dict = {}
     try:
-        for ev in _L.events(slug, root=root):
-            if ev.get("kind") == "measure" and ev.get("metric"):
+        lab_st = _L.state(slug, root=root)
+        for ev in lab_st.get("measures") or []:
+            if ev.get("metric"):
                 have_metrics.add(str(ev["metric"]).strip())
+        for eid, ex in (lab_st.get("experiments") or {}).items():
+            if ex.get("status") == "blocked":
+                blocked_exps[eid] = ex.get("last_note") or ex.get("note") or "实验台已标受阻"
     except Exception:                                   # noqa: BLE001
         have_metrics = set()
+        blocked_exps = {}
 
     by_section = {s["id"]: s for s in ol.get("sections", [])}
     feed_map: dict = {}
@@ -482,6 +488,18 @@ def reconcile(slug: str, root=None) -> dict:
     missing_kinds = [{"kind": k, "label": v} for k, v in SECTION_KINDS.items()
                      if k not in kinds_present]
 
+    blocked_feeders = []
+    for s in ol.get("sections", []):
+        feeders = feed_map.get(s["id"], [])
+        hit_blocked = [fid for fid in feeders if fid in blocked_exps]
+        if hit_blocked:
+            blocked_feeders.append({
+                "section": s["id"],
+                "title": s.get("title", ""),
+                "experiments": hit_blocked,
+                "notes": {fid: blocked_exps[fid] for fid in hit_blocked},
+            })
+
     return {"ok": not (starved or orphan_exps or unverified or empty_sections),
             "slug": slug,
             "title": ol.get("title", ""),
@@ -494,6 +512,7 @@ def reconcile(slug: str, root=None) -> dict:
             "unverified": unverified,      # 自称已有、台账核不上
             "missing_kinds": missing_kinds,
             "empty_sections": empty_sections,     # 一条数据需求都没写 ⇒ 也算写不出来
+            "blocked_feeders": blocked_feeders,
             "orphan_sections": [s["id"] for s in ol.get("sections", []) if s.get("orphan")],
             "lines": [{"section": l.section, "section_title": l.section_title,
                        "what": l.what, "kind": l.kind, "status": l.status,
