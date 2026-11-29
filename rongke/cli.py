@@ -1260,7 +1260,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.wiring:
-        from pathlib import Path
         from .wiring import (DEFAULT_LOOP_PY, format_text, inspect,
                             render_html)
         rk = Rongke(cfg)
