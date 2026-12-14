@@ -1,0 +1,36 @@
+name: Bug Report / 问题反馈
+description: Report a bug in the Rongke framework, CLI, Web console, or MCP client.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug / 问题描述
+      description: Clear summary of what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. Run `python -m rongke ...`
+        2. See error ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 环境信息
+      description: OS, Python version (`python --version`), and install mode (source / wheel / desktop installer).
+      placeholder: "Windows 11 / Ubuntu 24.04, Python 3.12, wheel"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output / 报错信息
+      render: text
+    validations:
+      required: false

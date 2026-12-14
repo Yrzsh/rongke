@@ -1,4 +1,11 @@
+**中文** | [English](README_EN.md)
+
 # 荣珂（Rongke）
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Desktop License: Proprietary](https://img.shields.io/badge/Desktop_Binary-Proprietary-lightgrey.svg)](LICENSE-DESKTOP.txt)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Release](https://img.shields.io/badge/release-0.2.1-blue)](https://github.com/Yrzsh/rongke/releases/tag/0.2.1)
 
 > 自研内核的科研 agent。模型调用、主循环、完成门禁都是本仓代码，不租 DSH / Claude Code / Codex 这类运行时；领域能力来自你本机的 workbench，同进程直调。
 
@@ -256,3 +263,9 @@ _tkit.py       测试工具箱：清场挪不删
 - 图面门目前只认 `audit_figure` 一条证据；示意图的图层关系仍要人工确认。
 - 证据门对「工具证不了的验收标准」会空转，需在契约阶段区分可证 / 不可证。
 - 纪律的实际效果尚无度量：装载踩坑清单是否真的少踩坑，要攒真任务回看。
+
+---
+
+## 社区与安全规范
+
+- [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md) · [第三方声明](NOTICE.md)

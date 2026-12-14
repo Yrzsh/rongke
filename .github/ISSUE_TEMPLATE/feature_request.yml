@@ -1,0 +1,25 @@
+name: Feature Request / 功能建议
+description: Suggest an improvement to Rongke's kernel, gates, tools, or documentation.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary / 需求简述
+      description: What capability, gate, or improvement would you like added?
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Use case / 使用场景
+      description: Why is this needed for scientific research workflows?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design (optional) / 设计思路（可选）
+    validations:
+      required: false
